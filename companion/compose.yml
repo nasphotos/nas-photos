@@ -1,0 +1,32 @@
+# NAS Photos direct link (companion): the NAS side.
+# Paste into Docker > Project > Create on the NAS. It downloads dumbpipe 0.40.2 (checked against
+# its checksum), keeps one key in ./state so the connect code never changes, and forwards to the
+# photo server on this NAS. The connect code is the "endpoint..." line in the container's log.
+name: nasphotos-connect
+services:
+  connect:
+    container_name: nasphotos_connect
+    image: alpine:3
+    network_mode: host
+    restart: always
+    volumes:
+      - ./state:/state
+    environment:
+      TARGET: 127.0.0.1:2283
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        cd /state
+        if [ ! -x dumbpipe ]; then
+          wget -q -O dp.tgz https://github.com/n0-computer/dumbpipe/releases/download/v0.40.2/dumbpipe-v0.40.2-linux-x86_64.tar.gz
+          echo "25823c4fb7d10430740a1b57111108c6950c2eb901874a7ebd894bda5894089d  dp.tgz" | sha256sum -c -
+          tar xzf dp.tgz
+          rm dp.tgz
+        fi
+        if [ ! -s secret ]; then
+          (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > secret)
+        fi
+        export IROH_SECRET="$$(cat secret)"
+        exec ./dumbpipe listen-tcp --host "$$TARGET"
