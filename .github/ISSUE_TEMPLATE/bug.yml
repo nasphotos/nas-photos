@@ -1,0 +1,54 @@
+name: Something isn't working
+description: Report a bug in NAS Photos.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Don't include your server's address, connect code, email or password.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: "1. Open Timeline\n2. ..."
+  - type: input
+    id: app
+    attributes:
+      label: App version
+      description: Albums > Settings, at the bottom.
+      placeholder: "1.0 (6)"
+    validations:
+      required: true
+  - type: input
+    id: ios
+    attributes:
+      label: iPhone model and iOS version
+      placeholder: "iPhone 17 Pro, iOS 27.2"
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Immich version and NAS
+      placeholder: "Immich 3.4.2 on a UGREEN DXP2800"
+  - type: dropdown
+    id: connect
+    attributes:
+      label: How the app reaches your server
+      options:
+        - Connect code
+        - Address on my home network
+        - Address from a VPN or tunnel (Tailscale, Cloudflare, ...)
+        - Public address
+        - Sample library
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or screen recordings
+      description: Drag them in. Check they show nothing private.
