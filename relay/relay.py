@@ -49,6 +49,8 @@ MAX_PIPES = int(os.environ.get("MAX_PIPES", "300"))
 IDLE_SECONDS = int(os.environ.get("IDLE_SECONDS", "600"))
 CHUNK = 1024 * 1024
 TICKET = re.compile(r"^endpoint[a-z2-7]{40,2000}$")  # iroh's base32 endpoint tickets
+STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})$")  # ISO 8601
+SAFE_NAME = re.compile(r'["\\\x00-\x1f\x7f]')  # nothing that could break the multipart form
 SLACK = timedelta(hours=14)  # a copy without a time zone can read hours off
 
 
@@ -224,6 +226,9 @@ class Handler(BaseHTTPRequestHandler):
             self.drain()
             return self.answer(400, b'{"message":"no NAS named"}', {"Content-Type": "application/json"})
         length = self.headers.get("Content-Length")
+        if length is not None and not length.isdigit():
+            self.close_connection = True
+            return self.answer(400, b'{"message":"bad length"}', {"Content-Type": "application/json"})
         if length and int(length) > LIMIT:
             self.close_connection = True
             return self.answer(413)
@@ -243,9 +248,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def relay(self, ticket, nas, token):
         auth = {"x-api-key": token} if self.headers.get("x-immich-auth") == "key" else {"Authorization": "Bearer " + token}
-        name = os.path.basename(self.headers.get("x-filename", "") or "upload").replace('"', "")
-        created = self.headers.get("x-created") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        modified = self.headers.get("x-modified") or created
+        name = SAFE_NAME.sub("", os.path.basename(self.headers.get("x-filename", ""))) or "upload"
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        created = self.headers.get("x-created", "")
+        created = created if STAMP.match(created) else now
+        modified = self.headers.get("x-modified", "")
+        modified = modified if STAMP.match(modified) else created
         favorite = "true" if self.headers.get("x-favorite") == "1" else "false"
         try:
             host, port = PIPES.take(ticket)
@@ -257,7 +265,7 @@ class Handler(BaseHTTPRequestHandler):
             same = same_item(host, port, auth, name, created)
             if same:
                 self.drain()
-                log("nas", nas, "already has", name)
+                log("nas", nas, "already has it")
                 return self.answer(201, json.dumps({"id": same, "status": "duplicate"}).encode(),
                                    {"Content-Type": "application/json", "x-immich-asset-id": same,
                                     "x-immich-status": "duplicate"})
@@ -266,11 +274,11 @@ class Handler(BaseHTTPRequestHandler):
             PIPES.give_back(ticket)
         if status in (200, 201):
             data = json.loads(reply or b"{}")
-            log("nas", nas, "got", name, data.get("status"))
+            log("nas", nas, "took one:", data.get("status"))
             return self.answer(201, reply, {"Content-Type": "application/json",
                                              "x-immich-asset-id": data.get("id", ""),
                                              "x-immich-status": data.get("status", "")})
-        log("nas", nas, "refused", name, status)
+        log("nas", nas, "refused one:", status)
         # 401/403 tell iOS the sign-in is wrong; anything else is worth a retry later.
         self.answer(status if status in (400, 401, 403, 413) else 502, reply or b"",
                     {"Content-Type": "application/json"})

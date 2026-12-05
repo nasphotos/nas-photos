@@ -120,13 +120,20 @@ def main():
         check("DELETE: 405", s == 405, s)
         s, _, _ = send(body=b"x", headers={"Content-Length": str(30 * 1024**3)})
         check("a declared size over the limit: 413", s == 413, s)
+        s, _, _ = send(body=b"x", headers={"Content-Length": "-5"})
+        check("a malformed length: 400", s == 400, s)
+        s, _, _ = send(body=b"odd-name", headers={"x-filename": 'a"b\\c.jpg', "x-created": "yesterday"})
+        check("a filename is cleaned and a bad date is replaced", s == 201 and received[-1]["name"] == "abc.jpg"
+              and received[-1]["created"] != "yesterday", received[-1:])
         print(f"{passed} of {passed + failed} passed")
     finally:
         relay.terminate()
         log = relay.communicate()[0]
         secret_seen = TICKET in log or "good" in log.split()
         print("log mentions a ticket or sign-in:", secret_seen)
-        if secret_seen:
+        names_seen = "IMG_000" in log or "img_0001" in log
+        print("log mentions a file name:", names_seen)
+        if secret_seen or names_seen:
             failed += 1
     sys.exit(1 if failed else 0)
 
