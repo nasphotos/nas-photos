@@ -35,7 +35,7 @@ Links to NASes are dumbpipe processes (`dumbpipe connect-tcp`), one per NAS, kep
 and closed after IDLE_SECONDS. For tests, TEST_TARGET=host:port sends every ticket there instead.
 Python standard library plus the dumbpipe binary.
 """
-import hashlib, http.client, json, os, re, socket, subprocess, threading, time, uuid
+import hashlib, http.client, json, os, re, socket, subprocess, tempfile, threading, time, uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -50,6 +50,7 @@ IDLE_SECONDS = int(os.environ.get("IDLE_SECONDS", "600"))
 CHUNK = 1024 * 1024
 TICKET = re.compile(r"^endpoint[a-z2-7]{40,2000}$")  # iroh's base32 endpoint tickets
 STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})$")  # ISO 8601
+TICKET_ANYWHERE = re.compile(r"endpoint[a-z2-7]{20,}")
 SAFE_NAME = re.compile(r'["\\\x00-\x1f\x7f]')  # nothing that could break the multipart form
 SLACK = timedelta(hours=14)  # a copy without a time zone can read hours off
 
@@ -100,9 +101,17 @@ class Pipes:
             if len(self.open) >= MAX_PIPES:
                 raise OverflowError("too many NAS links open")
             port = free_port()
-            proc = subprocess.Popen([DUMBPIPE, "connect-tcp", "--addr", f"127.0.0.1:{port}", ticket],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.open[ticket] = [port, proc, time.time(), 1]
+            # What the link program says goes to a nameless file (a pipe nobody reads would fill
+            # and stop it); only its last line is ever looked at, when the link fails.
+            said = tempfile.TemporaryFile()
+            try:
+                proc = subprocess.Popen([DUMBPIPE, "connect-tcp", "--addr", f"127.0.0.1:{port}", ticket],
+                                        stdout=subprocess.DEVNULL, stderr=said)
+            except OSError as e:
+                said.close()
+                # The link program is missing or may not be run: this server's fault, said so.
+                raise ConnectionError(f"link program did not run ({type(e).__name__})")
+            self.open[ticket] = [port, proc, time.time(), 1, said]
         # dumbpipe listens at once and dials the NAS on the first connection.
         for _ in range(100):
             try:
@@ -110,8 +119,8 @@ class Pipes:
                 return "127.0.0.1", port
             except OSError:
                 time.sleep(0.1)
-        self.close(ticket)
-        raise ConnectionError("link to the NAS did not start")
+        said = self.close(ticket)
+        raise ConnectionError("link to the NAS did not start" + (f": {said}" if said else ""))
 
     def give_back(self, ticket):
         with self.lock:
@@ -122,8 +131,23 @@ class Pipes:
     def close(self, ticket):
         with self.lock:
             entry = self.open.pop(ticket, None)
-        if entry:
-            entry[1].terminate()
+        if not entry:
+            return ""
+        entry[1].terminate()
+        # What the link program said as it stopped, for the log, with any connect code cut out.
+        try:
+            entry[1].wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            entry[1].kill()
+        try:
+            size = entry[4].seek(0, 2)
+            entry[4].seek(max(0, size - 2000))
+            last = entry[4].read().decode("utf-8", "replace").strip().splitlines()[-1:]
+            return TICKET_ANYWHERE.sub("<code>", last[0])[:200] if last else ""
+        except (OSError, ValueError):
+            return ""
+        finally:
+            entry[4].close()
 
     def sweep(self):
         while True:
@@ -153,8 +177,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # quiet; log() says what matters, without secrets
         pass
 
-    def answer(self, status, body=b"", headers=None):
+    def answer(self, status, body=b"", headers=None, why=""):
+        """Every answer says in `x-relay-result` what happened, in a word or two and never with
+        anything that names a person, a picture or a server: iOS hands an upload's failure to
+        the app as response headers only, so this is how the app learns why."""
         self.send_response(status)
+        self.send_header("x-relay-result", why or str(status))
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
@@ -173,7 +201,7 @@ class Handler(BaseHTTPRequestHandler):
         self.answer(404)
 
     def do_OPTIONS(self):
-        self.answer(501)
+        self.answer(501, why="no-resumable-uploads")
 
     def do_PUT(self):
         self.answer(405)
@@ -221,27 +249,34 @@ class Handler(BaseHTTPRequestHandler):
         token = self.headers.get("x-immich-token", "")
         if not token:
             self.drain()
-            return self.answer(401)
+            return self.answer(401, why="no-sign-in")
         if not TICKET.match(ticket):
             self.drain()
-            return self.answer(400, b'{"message":"no NAS named"}', {"Content-Type": "application/json"})
+            return self.answer(400, b'{"message":"no NAS named"}', {"Content-Type": "application/json"}, why="no-connect-code")
         length = self.headers.get("Content-Length")
         if length is not None and not length.isdigit():
             self.close_connection = True
-            return self.answer(400, b'{"message":"bad length"}', {"Content-Type": "application/json"})
+            return self.answer(400, b'{"message":"bad length"}', {"Content-Type": "application/json"}, why="bad-length")
         if length and int(length) > LIMIT:
             self.close_connection = True
-            return self.answer(413)
+            return self.answer(413, why="too-large")
         who, nas = self.address(), tag(ticket)
         if not BY_ADDRESS.enter(who):
             self.drain()
-            return self.answer(429, headers={"Retry-After": "30"})
+            return self.answer(429, headers={"Retry-After": "30"}, why="busy-address")
         if not BY_NAS.enter(ticket):
             BY_ADDRESS.leave(who)
             self.drain()
-            return self.answer(429, headers={"Retry-After": "30"})
+            return self.answer(429, headers={"Retry-After": "30"}, why="busy-nas")
         try:
             self.relay(ticket, nas, token)
+        except Exception as e:  # never a dropped connection with no word why
+            log("nas", nas, "relay fault:", type(e).__name__)
+            self.close_connection = True
+            try:
+                self.answer(500, why=f"relay-fault-{type(e).__name__}")
+            except OSError:
+                pass
         finally:
             BY_NAS.leave(ticket)
             BY_ADDRESS.leave(who)
@@ -260,7 +295,8 @@ class Handler(BaseHTTPRequestHandler):
         except (OverflowError, ConnectionError) as e:
             log("nas", nas, "not reachable:", e)
             self.drain()
-            return self.answer(503, headers={"Retry-After": "60"})
+            why = "relay-cannot-run-link" if "did not run" in str(e) else "link-did-not-start"
+            return self.answer(503, headers={"Retry-After": "60"}, why=why)
         try:
             same = same_item(host, port, auth, name, created)
             if same:
@@ -268,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
                 log("nas", nas, "already has it")
                 return self.answer(201, json.dumps({"id": same, "status": "duplicate"}).encode(),
                                    {"Content-Type": "application/json", "x-immich-asset-id": same,
-                                    "x-immich-status": "duplicate"})
+                                    "x-immich-status": "duplicate"}, why="already-there")
             status, reply = self.stream(host, port, auth, name, created, modified, favorite)
         finally:
             PIPES.give_back(ticket)
@@ -277,11 +313,14 @@ class Handler(BaseHTTPRequestHandler):
             log("nas", nas, "took one:", data.get("status"))
             return self.answer(201, reply, {"Content-Type": "application/json",
                                              "x-immich-asset-id": data.get("id", ""),
-                                             "x-immich-status": data.get("status", "")})
+                                             "x-immich-status": data.get("status", "")}, why="sent")
         log("nas", nas, "refused one:", status)
         # 401/403 tell iOS the sign-in is wrong; anything else is worth a retry later.
+        why = {503: "nas-unreachable", 413: "too-large"}.get(status, f"photo-server-{status}")
+        if status == 400 and not reply:
+            why = "upload-broke-off"
         self.answer(status if status in (400, 401, 403, 413) else 502, reply or b"",
-                    {"Content-Type": "application/json"})
+                    {"Content-Type": "application/json"}, why=why)
 
     def stream(self, host, port, auth, name, created, modified, favorite):
         """Sends the body on to Immich as it arrives, wrapped in Immich's multipart form."""
