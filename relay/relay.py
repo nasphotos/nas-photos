@@ -407,7 +407,10 @@ def same_item(host, port, auth, name, created):
         except (KeyError, ValueError):
             continue
         off = abs((at - when).total_seconds())
-        if off <= SLACK.total_seconds() and (best is None or off < best[1]):
+        # The same moment (two seconds either way), or that moment read in another time zone:
+        # a whole number of quarter-hours off. Any other picture with this name is another one.
+        drift = off % 900
+        if off <= SLACK.total_seconds() and min(drift, 900 - drift) <= 2 and (best is None or off < best[1]):
             best = (item["id"], off)
     return best[0] if best else None
 
