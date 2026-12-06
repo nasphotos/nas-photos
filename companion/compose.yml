@@ -1,7 +1,8 @@
 # NAS Photos companion: lets the NAS Photos app reach this NAS from anywhere, with nothing made
 # public. It keeps one key in ./state so the connect code never changes, and forwards to the
 # photo server (Immich) on this NAS at port 2283. The connect code is the line that starts with
-# "endpoint" in this container's log. Keep it to yourself.
+# "endpoint" in this container's log, also shown there as a square code to scan. Keep it to
+# yourself.
 name: nasphotos-connect
 services:
   connect:
@@ -34,4 +35,20 @@ services:
           (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > secret)
         fi
         export IROH_SECRET="$$(cat secret)"
-        exec ./dumbpipe listen-tcp --host "$$TARGET"
+        # The connect code is also shown as a square code that NAS Photos' camera can scan.
+        command -v qrencode >/dev/null 2>&1 || apk add -q --no-cache libqrencode-tools >/dev/null 2>&1 || true
+        ./dumbpipe listen-tcp --host "$$TARGET" 2>&1 | while IFS= read -r line; do
+          echo "$$line"
+          case "$$line" in
+            *endpoint*)
+              if [ -z "$$shown" ] && command -v qrencode >/dev/null 2>&1; then
+                shown=1
+                code="$$(echo "$$line" | grep -o 'endpoint[a-z0-9]*' | head -n 1)"
+                if [ -n "$$code" ]; then
+                  echo "Scan this with NAS Photos:"
+                  qrencode -t UTF8i -m 2 "$$code"
+                fi
+              fi
+              ;;
+          esac
+        done
