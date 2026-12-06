@@ -1,3 +1,5 @@
+<img src="icon.png" width="128" alt="NAS Photos icon">
+
 # NAS Photos
 
 NAS Photos is an iPhone app for your own photo server: your iPhone's pictures and your NAS
