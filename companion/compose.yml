@@ -1,7 +1,7 @@
-# NAS Photos direct link (companion): the NAS side.
-# Paste into Docker > Project > Create on the NAS. It downloads dumbpipe 0.40.2 (checked against
-# its checksum), keeps one key in ./state so the connect code never changes, and forwards to the
-# photo server on this NAS. The connect code is the "endpoint..." line in the container's log.
+# NAS Photos companion: lets the NAS Photos app reach this NAS from anywhere, with nothing made
+# public. It keeps one key in ./state so the connect code never changes, and forwards to the
+# photo server (Immich) on this NAS at port 2283. The connect code is the line that starts with
+# "endpoint" in this container's log. Keep it to yourself.
 name: nasphotos-connect
 services:
   connect:
@@ -20,8 +20,13 @@ services:
         set -e
         cd /state
         if [ ! -x dumbpipe ]; then
-          wget -q -O dp.tgz https://github.com/n0-computer/dumbpipe/releases/download/v0.40.2/dumbpipe-v0.40.2-linux-x86_64.tar.gz
-          echo "25823c4fb7d10430740a1b57111108c6950c2eb901874a7ebd894bda5894089d  dp.tgz" | sha256sum -c -
+          case "$$(uname -m)" in
+            x86_64) ARCH=x86_64; SUM=25823c4fb7d10430740a1b57111108c6950c2eb901874a7ebd894bda5894089d ;;
+            aarch64|arm64) ARCH=aarch64; SUM=a83c683eabf81cae3238ee7bc77169ff1e7766a4019e1ae1b61b1d4d1c5335f8 ;;
+            *) echo "This kind of processor is not supported: $$(uname -m)"; exit 1 ;;
+          esac
+          wget -q -O dp.tgz "https://github.com/n0-computer/dumbpipe/releases/download/v0.40.2/dumbpipe-v0.40.2-linux-$$ARCH.tar.gz"
+          echo "$$SUM  dp.tgz" | sha256sum -c -
           tar xzf dp.tgz
           rm dp.tgz
         fi
