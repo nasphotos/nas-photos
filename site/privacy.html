@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NAS Photos privacy policy</title>
+<meta name="description" content="What NAS Photos does with your information: your photos stay between your iPhone and your own server.">
+<link rel="icon" href="/img/icon-32.png">
+<link rel="apple-touch-icon" href="/img/icon-180.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="bar"><nav>
+<a class="home" href="/"><img src="/img/icon-64.png" alt="">NAS Photos</a>
+<a href="/setup">Set Up</a>
+<a href="/faq">Questions</a>
+<a href="/privacy">Privacy</a>
+</nav></header>
+<main>
+<h1>NAS Photos privacy policy</h1>
+<p class="small">Last updated: 5 December 2026</p>
+<p>NAS Photos is an app that shows and backs up your photos using a photo server that you run
+yourself. This policy says what the app does with your information. The short version: your
+pictures and your sign-in go between your iPhone and your own server. When iOS backs
+up in the background, each photo passes through our upload relay on its way to your server,
+and nothing is kept there.</p>
+<h2>What we collect</h2>
+<p>Nothing. The app has no account with us, no analytics, no advertising and no tracking.
+Your photos pass through one service of ours, the upload relay described below, which keeps
+none of them.</p>
+<h2>What stays on your device</h2>
+<ul>
+<li><strong>Your sign-in.</strong> The address of your server and the sign-in for it are kept in the
+  system Keychain on your device.</li>
+<li><strong>Small copies of pictures you have looked at</strong>, so they open quickly. iOS and macOS clear
+  these when space is needed, and signing out removes the sign-in.</li>
+<li><strong>A record of which pictures have been backed up</strong>, so backup can carry on where it
+  stopped and so the app can tell which pictures are on both your device and your server.</li>
+</ul>
+<h2>What goes to your server</h2>
+<ul>
+<li>When you turn on Backup, the photos and videos in your Photos library are copied to your
+  server, with the date, place and favorite mark each one carries.</li>
+<li>When you browse, search, favorite or delete, those requests go to your server.</li>
+</ul>
+<p>Your server is yours. What it stores and for how long is under your control, not ours.</p>
+<h2>Background uploads</h2>
+<p>When Backup is on, iOS can upload new photos while the app is closed. iOS sends each photo
+to one fixed address, our upload relay at upload.nasphotos.app, which passes it straight on to
+your server through the app's direct connection to it. The photo is encrypted on the way to
+the relay and on the way from it; on the relay it exists only in memory while it passes, and is
+never written to disk, looked at or kept. Your server's connect code and an upload key travel
+with each upload so the relay knows where to send it and your server can accept it; neither is
+stored. The upload key is made by your own server when you turn Backup on and can only add
+photos and check whether one is already there: it cannot download or delete anything, and
+signing out removes it. (Only if your server refuses to make such a key is the app's own
+sign-in sent instead.) The relay keeps a short technical log of when uploads pass, which names
+your server only by a code that cannot be turned back into its address, and never file names. The relay's code is public at
+<a href="https://github.com/nasphotos/nas-photos/tree/main/relay">github.com/nasphotos/nas-photos</a>.</p>
+<h2>How your device reaches your server</h2>
+<p>The app connects to the address you give it. If you use a connect code, the app opens an
+encrypted connection straight to your server; when a direct path cannot be made, the
+encrypted traffic is carried by a public relay that cannot read it.</p>
+<h2>Photos access</h2>
+<p>The app asks for access to your Photos library only for what you ask it to do: backing up,
+saving a picture from your server into Photos, and removing pictures from your iPhone that
+are already on your server. Removing always asks you first.</p>
+<!-- Camera section, for when scan-to-sign-in from the Mac app returns:
+<h2>Camera</h2>
+<p>The camera is used only to scan a sign-in code shown by the Mac app, when you choose to sign
+in that way. Nothing is recorded or stored.</p>
+-->
+<h2>Children</h2>
+<p>The app is not directed at children and collects nothing from anyone.</p>
+<h2>Changes</h2>
+<p>If this policy changes, the new version will be posted at this address with a new date.</p>
+<h2>Contact</h2>
+<p>Write to <a href="mailto:support@nasphotos.app">support@nasphotos.app</a>.</p>
+</main>
+<footer><div>
+<span>NAS Photos is an independent app. It is not made by or affiliated with the Immich project or any NAS maker.</span>
+<a href="mailto:support@nasphotos.app">support@nasphotos.app</a>
+<a href="https://github.com/nasphotos/nas-photos/issues/new/choose">Report a problem</a>
+<a href="/privacy">Privacy Policy</a>
+</div></footer>
+</body>
+</html>
