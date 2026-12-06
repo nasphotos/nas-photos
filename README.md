@@ -27,5 +27,12 @@ the app, so anyone can read exactly what they do:
 - [`companion/`](companion): the small helper you can run on your NAS so the app can reach it
   from anywhere with a connect code, without opening a port or making anything public. It uses
   [dumbpipe](https://github.com/n0-computer/dumbpipe) (iroh).
+- [`site/`](site): the website at nasphotos.app.
+- [`server/`](server): the script that installs the current relay and website on the server.
+
+## Licence
+
+The code in `relay/`, `companion/` and `server/` is under the [MIT licence](LICENSE). The
+website's text and pictures and the NAS Photos name and icon are not.
 
 NAS Photos is not made by, or affiliated with, Immich or any NAS maker.
