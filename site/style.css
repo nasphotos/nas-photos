@@ -29,8 +29,24 @@ h3 { font-size: 19px; margin: 28px 0 6px; }
 .button:hover { text-decoration: none; opacity: .85; }
 .button.quiet { background: transparent; color: var(--tint); }
 
-.shots { display: flex; gap: 18px; justify-content: center; margin: 48px 0 8px; overflow-x: auto; padding-bottom: 8px; }
-.shots img { width: 220px; height: auto; border-radius: 22px; flex: none; box-shadow: 0 6px 24px rgba(0,0,0,.12); }
+/* All the store screenshots, drifting left in a loop (the set twice, moved by half its width);
+   paused under the pointer; still, and scrollable by hand, for people who ask for less motion. */
+.shots { margin: 48px calc(50% - 50vw) 8px; overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent);
+          mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent); }
+.reel { display: flex; width: max-content; animation: drift 70s linear infinite; padding: 6px 0 26px; }
+.reel .again { display: flex; }
+.shots:hover .reel { animation-play-state: paused; }
+.shots img { width: 240px; height: auto; border-radius: 24px; flex: none; margin-right: 20px;
+  box-shadow: 0 8px 26px rgba(0,0,0,.14); }
+@keyframes drift { to { transform: translateX(-50%); } }
+@media (prefers-reduced-motion: reduce) {
+  .shots { overflow-x: auto; scroll-snap-type: x mandatory; }
+  .reel { animation: none; }
+  .reel .again { display: none; }
+  .shots img { scroll-snap-align: center; }
+}
+@media (max-width: 600px) { .shots img { width: 180px; border-radius: 18px; margin-right: 14px; } .reel { animation-duration: 55s; } }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 18px; }
 .card { background: var(--card); border-radius: 18px; padding: 22px; }
