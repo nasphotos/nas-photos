@@ -2,9 +2,10 @@
 //
 // One row of screenshots drifting left on its own, looping. It is moved by a transform (sub-pixel,
 // on the GPU), never by the browser's scrolling, so nothing fights it. A drag (mouse or finger), a
-// sideways trackpad scroll, the arrow keys or the ‹ › buttons take over; on letting go it glides to
-// the nearest screenshot, carried by the throw. Six seconds after the last touch it eases back into
-// its drift. With less motion asked for it does not drift, and settles without gliding.
+// sideways trackpad swipe, the arrow keys or the ‹ › buttons take over, one screenshot at a time:
+// a swipe or a throw goes on to the next screenshot and stops there. Six seconds after the last
+// touch it eases back into its drift. With less motion asked for it does not drift, and settles
+// without gliding.
 // Without this script the row is an ordinary sideways-scrolling strip (style.css).
 (function () {
   const viewport = document.querySelector('.shots .track');
@@ -39,13 +40,15 @@
   let speed = still ? 0 : DRIFT, resumeAt = 0;
   let glide = null;          // { from, to, t0, dur }
   let drag = null;           // { id, startX, startPos, samples: [[t, pos]] }
-  let wheelTimer = 0, last = 0, tailUntil = 0;
+  let wheelTimer = 0, last = 0;
+  let swipe = null;          // { base, last }: the trackpad swipe under way
+  const QUIET = 220;         // ms with no trackpad movement that ends a swipe
 
   const draw = () => { rail.style.transform = `translate3d(${-x}px,0,0)`; };
   function keepInMiddle() {
     if (!setW) return;
-    while (x < setW) { x += setW; if (drag) drag.startX += setW; if (glide) { glide.from += setW; glide.to += setW; } }
-    while (x >= 2 * setW) { x -= setW; if (drag) drag.startX -= setW; if (glide) { glide.from -= setW; glide.to -= setW; } }
+    while (x < setW) { x += setW; if (swipe) swipe.base += cards.length; if (drag) drag.startX += setW; if (glide) { glide.from += setW; glide.to += setW; } }
+    while (x >= 2 * setW) { x -= setW; if (swipe) swipe.base -= cards.length; if (drag) drag.startX -= setW; if (glide) { glide.from -= setW; glide.to -= setW; } }
   }
   // The rail position that puts card i in the middle of the screen.
   const centred = i => i * step + cardW / 2 - viewW / 2;
@@ -60,8 +63,11 @@
     glide = { from: x, to: target, t0: performance.now(), dur: still ? 1 : ms };
   }
   function settle(velocity) {           // velocity in px per ms, positive = moving left
-    const carry = still ? 0 : velocity * 180;
-    glideTo(centred(nearest(x + carry)), 420);
+    // A throw goes on to the next screenshot in its direction, never further.
+    const at = (x + viewW / 2 - cardW / 2) / step;
+    let i = Math.round(at);
+    if (!still && Math.abs(velocity) > 0.3) i = velocity > 0 ? Math.ceil(at) : Math.floor(at);
+    glideTo(centred(i), 380);
   }
   const easeOut = t => 1 - Math.pow(1 - t, 3);
 
@@ -109,18 +115,34 @@
   viewport.addEventListener('pointerup', endDrag);
   viewport.addEventListener('pointercancel', endDrag);
 
-  // A sideways trackpad scroll moves it directly; when the scroll stops, it settles.
+  // A sideways trackpad swipe moves one screenshot. The row follows the fingers, but never further
+  // than the next screenshot either way, and the swipe counts as one until the trackpad has gone
+  // quiet (its coasting included), so a hard swipe cannot fling it across the set.
   viewport.addEventListener('wheel', e => {
     if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;   // the page scrolling past
     e.preventDefault();
-    // The last small events of a trackpad's coasting, after it has settled, are let go by.
-    if (e.timeStamp < tailUntil && Math.abs(e.deltaX) < 10) return;
     touched();
-    mode = 'wheel'; glide = null;
-    x += e.deltaX;
+    const now = performance.now();
+    if (!swipe || now - swipe.last > QUIET) {
+      const base = glide ? nearest(glide.to) : nearest(x);
+      swipe = { base, last: now };
+      mode = 'wheel'; glide = null;
+    }
+    swipe.last = now;
+    if (mode !== 'wheel') return;                            // already settling: the rest is coasting
+    const lo = centred(swipe.base - 1), hi = centred(swipe.base + 1);
+    x = Math.max(lo, Math.min(hi, x + e.deltaX));
+    // Once it has reached the next one, it settles there; the coasting that follows is let go by.
+    if (x === lo || x === hi) { settleSwipe(); return; }
     clearTimeout(wheelTimer);
-    wheelTimer = setTimeout(() => { if (mode === 'wheel') { settle(0); tailUntil = performance.now() + 400; } }, 140);
+    wheelTimer = setTimeout(() => { if (mode === 'wheel') settleSwipe(); }, 120);
   }, { passive: false });
+  function settleSwipe() {
+    clearTimeout(wheelTimer);
+    const moved = x - centred(swipe.base);
+    const n = Math.abs(moved) > step * 0.12 ? Math.sign(moved) : 0;
+    glideTo(centred(swipe.base + n), 320);
+  }
 
   function by(n) {
     touched();
