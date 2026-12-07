@@ -29,27 +29,29 @@ h3 { font-size: 19px; margin: 28px 0 6px; }
 .button:hover { text-decoration: none; opacity: .85; }
 .button.quiet { background: transparent; color: var(--tint); }
 
-/* All the store screenshots in one row that drifts left on its own and loops (reel.js). A swipe,
-   a two-finger scroll or the arrows take over and it settles on a screenshot; it carries on
-   drifting a few seconds after the last touch. With less motion asked for it stays still. */
+/* All the store screenshots in a carousel (reel.js): a row that drifts left on its own and
+   loops, moved by a transform; drag, swipe, trackpad, arrow keys or the buttons take over and it
+   glides to the nearest screenshot. Without the script it is a plain sideways-scrolling strip. */
 .shots { position: relative; margin: 48px calc(50% - 50vw) 8px; }
-.track { display: flex; gap: 20px; overflow-x: auto; overscroll-behavior-x: contain;
-  scrollbar-width: none; padding: 6px max(24px, calc(50vw - 600px)) 26px; outline: none;
+.track { overflow-x: auto; scrollbar-width: none; padding: 6px 0 26px; outline: none;
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent);
           mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent); }
 .track::-webkit-scrollbar { display: none; }
-.track.held { scroll-snap-type: x mandatory; }
-.track img { width: 240px; height: auto; border-radius: 24px; flex: none; scroll-snap-align: center;
-  box-shadow: 0 8px 26px rgba(0,0,0,.14); user-select: none; -webkit-user-drag: none; }
-.paddle { position: absolute; top: calc(50% - 30px); width: 44px; height: 44px; border-radius: 50%;
-  border: none; background: color-mix(in srgb, Canvas 78%, transparent); color: var(--ink);
+.track:not(.live) { display: flex; gap: 20px; padding-left: 24px; padding-right: 24px; }
+.track.live { overflow: hidden; touch-action: pan-y; cursor: grab; user-select: none; -webkit-user-select: none; }
+.track.live.dragging { cursor: grabbing; }
+.rail { display: flex; gap: 20px; width: max-content; will-change: transform; }
+.track img { width: 240px; height: auto; border-radius: 24px; flex: none; display: block;
+  box-shadow: 0 8px 26px rgba(0,0,0,.14); -webkit-user-drag: none; pointer-events: none; }
+.paddle { position: absolute; top: calc(50% - 32px); width: 44px; height: 44px; border-radius: 50%;
+  border: none; padding: 0; background: color-mix(in srgb, Canvas 78%, transparent); color: var(--ink);
   -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); box-shadow: 0 2px 10px rgba(0,0,0,.15);
-  font-size: 28px; line-height: 40px; cursor: pointer; opacity: 0; transition: opacity .2s; }
+  font-size: 30px; line-height: 42px; cursor: pointer; opacity: 0; transition: opacity .2s; }
 .paddle.prev { left: max(16px, calc(50vw - 620px)); }
 .paddle.next { right: max(16px, calc(50vw - 620px)); }
 .shots:hover .paddle, .paddle:focus-visible { opacity: 1; }
 @media (hover: none) { .paddle { display: none; } }
-@media (max-width: 600px) { .track img { width: 180px; border-radius: 18px; } .track { gap: 14px; } }
+@media (max-width: 600px) { .track img { width: 180px; border-radius: 18px; } .rail, .track:not(.live) { gap: 14px; } }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 18px; }
 .card { background: var(--card); border-radius: 18px; padding: 22px; }
