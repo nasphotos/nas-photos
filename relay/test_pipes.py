@@ -51,6 +51,17 @@ try:
         check("a link that never starts is refused, its last words cut of codes",
               T("dead") not in str(e) and "<code>" in str(e) and T("dead") not in pipes.open, str(e))
 
+    # Asked again at once: refused straight away, with no new link program started.
+    starts = sum(len(q) for q in pipes.started.values())
+    t0 = time.time()
+    try:
+        pipes.take(T("dead"), "who-1")
+        check("a link that just failed is refused at once", False, "no error")
+    except ConnectionError as e:
+        check("a link that just failed is refused at once, nothing started",
+              "lately" in str(e) and time.time() - t0 < 0.2 and sum(len(q) for q in pipes.started.values()) == starts,
+              (str(e), time.time() - t0))
+
     first = pipes.take(T("b"), "who-2")
     pipes.give_back(T("b"))
     pipes.broke(T("b"))

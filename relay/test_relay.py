@@ -67,14 +67,25 @@ def main():
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     time.sleep(0.8)
     passed = failed = 0
+    # A relay whose link answers nothing, and one that wants uploads quick.
+    with socket.socket() as dead:
+        dead.bind(("127.0.0.1", 0))
+        closed = dead.getsockname()[1]
+    downed = subprocess.Popen([sys.executable, os.path.join(HERE, "relay.py")],
+                              env=dict(env, PORT="18766", TEST_TARGET=f"127.0.0.1:{closed}"),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    hasty = subprocess.Popen([sys.executable, os.path.join(HERE, "relay.py")],
+                             env=dict(env, PORT="18767", RATE_GRACE="1", MIN_RATE="100000"),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.8)
 
     def check(name, ok, detail=""):
         nonlocal passed, failed
         passed, failed = passed + ok, failed + (not ok)
         print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  ({detail})"))
 
-    def send(method="POST", path="/upload", body=b"", headers=None, chunked=False):
-        conn = http.client.HTTPConnection("127.0.0.1", 18765, timeout=10)
+    def send(method="POST", path="/upload", body=b"", headers=None, chunked=False, port=18765):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         h = {"x-nas-ticket": TICKET, "x-immich-token": "good", "x-immich-auth": "key",
              "x-filename": "IMG_0002.HEIC", "x-created": "2025-06-02T08:00:00Z"}
         h.update(headers or {})
@@ -168,8 +179,68 @@ def main():
         check("silent clients are let go, service comes back", s == 200, s)
         for c in idle:
             c.close()
+
+        # A phone that stops part way (iOS pauses background uploads): its upload ends with
+        # upload-broke-off, and the relay carries on for others (Fable 8 Dec, 1.7).
+        c = raw(b"POST /upload HTTP/1.1\r\nHost: x\r\nx-nas-ticket: " + TICKET.encode() +
+                b"\r\nx-immich-token: good\r\nx-immich-auth: key\r\nx-filename: IMG_0009.HEIC\r\n"
+                b"Content-Length: 100000\r\n\r\n", b"y" * 1000)
+        c.settimeout(6)
+        reply = b""
+        try:
+            while b"\r\n\r\n" not in reply:
+                part = c.recv(4096)
+                if not part:
+                    break
+                reply += part
+        except OSError:
+            pass
+        c.close()
+        check("a phone that stops sending: 400 upload-broke-off", reply.startswith(b"HTTP/1.1 400") and b"upload-broke-off" in reply, reply[:120])
+        s, _, _ = send(body=b"after the stall", headers={"x-filename": "IMG_0010.HEIC"})
+        check("uploads after a stalled one go through", s == 201 and received[-1]["data"] == b"after the stall", s)
+
+        # The address limits count an IPv6 network, not each of its addresses.
+        sys.path.insert(0, HERE)
+        import relay as R
+        check("one /64 is one address", R.group("2001:db8::1") == R.group("2001:db8::ffff:1")
+              and R.group("2001:db8::1") != R.group("2001:db8:0:1::1") and R.group("203.0.113.7") == "203.0.113.7"
+              and R.group("::ffff:203.0.113.7") == "203.0.113.7", (R.group("2001:db8::1"), R.group("::ffff:203.0.113.7")))
+        # A NAS whose link answers nothing: told at once, whether asked to match or not.
+        t0 = time.time()
+        s, h, _ = send(body=b"x", headers={"x-match": "name-time"}, port=18766)
+        check("a link that answers nothing: 503 nas-unreachable at once",
+              s == 503 and h.get("x-relay-result") == "nas-unreachable" and time.time() - t0 < 2, (s, h.get("x-relay-result"), time.time() - t0))
+        s, h, _ = send(body=b"x", port=18766)
+        check("and without matching too", s == 503 and h.get("x-relay-result") == "nas-unreachable", (s, h.get("x-relay-result")))
+
+        # A trickle: slower than the least pace after the grace, let go (408 too-slow).
+        c = socket.create_connection(("127.0.0.1", 18767), timeout=8)
+        c.sendall(b"POST /upload HTTP/1.1\r\nHost: x\r\nx-nas-ticket: " + TICKET.encode() +
+                  b"\r\nx-immich-token: good\r\nx-immich-auth: key\r\nx-filename: IMG_0011.HEIC\r\n"
+                  b"Content-Length: 100000\r\n\r\n")
+        for _ in range(8):
+            try:
+                c.sendall(b"z" * 100)
+            except OSError:
+                break
+            time.sleep(0.4)
+        reply = b""
+        try:
+            while b"\r\n\r\n" not in reply:
+                part = c.recv(4096)
+                if not part:
+                    break
+                reply += part
+        except OSError:
+            pass
+        c.close()
+        result = reply.split(b"\r\n")[0], b"too-slow" in reply
+        check("a trickle is let go: 408 too-slow", result == (b"HTTP/1.1 408 Request Timeout", True), result)
         print(f"{passed} of {passed + failed} passed")
     finally:
+        downed.terminate()
+        hasty.terminate()
         relay.terminate()
         log = relay.communicate()[0]
         secret_seen = TICKET in log or "good" in log.split()

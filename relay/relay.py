@@ -30,7 +30,10 @@ What it refuses, so it cannot be used for anything but this:
   more uploads at once than LIMIT_PER_ADDRESS from one address or LIMIT_PER_NAS to one NAS;
   more than MAX_PIPES NAS links open at once (the least recently used idle one is closed first);
   more than NEW_PIPES_PER_MINUTE new NAS links a minute from one address;
-  more than MAX_THREADS requests at once in all.
+  more than MAX_THREADS requests at once in all;
+  an upload slower than MIN_RATE after its first minute, or longer than MAX_UPLOAD_SECONDS;
+  for DEAD_SECONDS, a connect code whose link just would not start.
+Limits per address count an IPv6 address by its /64 (one customer's whole network).
 A refused request's body is not read: at most DRAIN_BYTES are taken so the answer can be read,
 then the connection is closed. Reads time out after READ_TIMEOUT seconds of silence.
 It only ever sends to the NAS named in the request, and only to Immich's upload and search.
@@ -40,7 +43,7 @@ Links to NASes are dumbpipe processes (`dumbpipe connect-tcp`), one per NAS, kep
 and closed after IDLE_SECONDS, or at once when a connection through them fails. For tests, TEST_TARGET=host:port sends every ticket there instead.
 Python standard library plus the dumbpipe binary.
 """
-import collections, hashlib, http.client, json, os, re, socket, subprocess, tempfile, threading, time, urllib.parse, uuid
+import collections, hashlib, http.client, ipaddress, json, os, re, socket, subprocess, tempfile, threading, time, urllib.parse, uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -55,6 +58,13 @@ IDLE_SECONDS = int(os.environ.get("IDLE_SECONDS", "600"))
 NEW_PIPES_PER_MINUTE = int(os.environ.get("NEW_PIPES_PER_MINUTE", "10"))
 MAX_THREADS = int(os.environ.get("MAX_THREADS", "200"))
 READ_TIMEOUT = int(os.environ.get("READ_TIMEOUT", "120"))
+# An upload may take at most this long in all, and after its first minute must average at least
+# MIN_RATE bytes a second: a trickle cannot hold a slot for hours.
+MAX_UPLOAD_SECONDS = int(os.environ.get("MAX_UPLOAD_SECONDS", str(4 * 3600)))
+MIN_RATE = int(os.environ.get("MIN_RATE", str(16 * 1024)))
+RATE_GRACE = int(os.environ.get("RATE_GRACE", "60"))
+# A connect code whose link would not start is refused at once for this long.
+DEAD_SECONDS = int(os.environ.get("DEAD_SECONDS", "180"))
 DRAIN_BYTES = 64 * 1024
 BIND = os.environ.get("BIND", "127.0.0.1")  # behind Caddy; nothing else should reach it
 CHUNK = 1024 * 1024
@@ -112,6 +122,7 @@ class Pipes:
     which a connection fails is closed at once, so the next upload starts a fresh one."""
     def __init__(self):
         self.open, self.lock = {}, threading.Lock()  # ticket -> Pipe
+        self.dead = {}  # ticket -> until when it is refused at once
         self.started = collections.defaultdict(collections.deque)  # address -> start times
         threading.Thread(target=self.sweep, daemon=True).start()
 
@@ -121,6 +132,8 @@ class Pipes:
             return host, int(port)
         mine = False
         with self.lock:
+            if self.dead.get(ticket, 0) > time.time():
+                raise ConnectionError("link to the NAS did not start (lately)")
             pipe = self.open.get(ticket)
             if pipe and not pipe.alive():
                 self._drop(ticket)
@@ -140,6 +153,8 @@ class Pipes:
             return "127.0.0.1", pipe.port
         self.give_back(ticket)
         said = self.close(ticket, pipe)
+        with self.lock:
+            self.dead[ticket] = time.time() + DEAD_SECONDS
         raise ConnectionError("link to the NAS did not start" + (f": {said}" if said else ""))
 
     def _allow_new(self, who):
@@ -243,6 +258,8 @@ class Pipes:
                 pipes = [self.open.pop(t) for t in gone]
                 for who in [w for w, q in self.started.items() if not q or now - q[-1] > 60]:
                     del self.started[who]
+                for t in [t for t, until in self.dead.items() if until <= now]:
+                    del self.dead[t]
             for p in pipes:
                 self._stop(p)
 
@@ -311,8 +328,8 @@ class Handler(BaseHTTPRequestHandler):
     def address(self):
         # Behind the TLS front (Caddy) the client's address arrives in X-Forwarded-For. The
         # last entry is the one Caddy wrote; any before it came from the client and prove nothing.
-        return (self.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
-                or self.client_address[0])
+        return group(self.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+                     or self.client_address[0])
 
     def do_GET(self):
         if self.path.rstrip("/") in ("", "/health"):
@@ -340,7 +357,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 left = size
                 while left:
-                    part = self.rfile.read(min(piece, left))
+                    part = self.rfile.read1(min(piece, left))  # what has arrived, up to a piece
                     if not part:
                         raise ConnectionError("body ended early")
                     left -= len(part)
@@ -349,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             left = int(self.headers.get("Content-Length", "0"))
             while left:
-                part = self.rfile.read(min(piece, left))
+                part = self.rfile.read1(min(piece, left))  # what has arrived, up to a piece
                 if not part:
                     raise ConnectionError("body ended early")
                 left -= len(part)
@@ -442,17 +459,26 @@ class Handler(BaseHTTPRequestHandler):
             # phone says so. An edit, the original under it and a Live movie share a name and
             # a moment with each other, so they go to the photo server, whose checksum is exact.
             wants_match = self.headers.get("x-match", "").lower() == "name-time"
-            same = same_item(host, port, auth, name, created) if wants_match else None
+            try:
+                same = same_item(host, port, auth, name, created) if wants_match else None
+            except LinkDown:
+                # The link answered nothing: no point taking the body. The pipe goes.
+                PIPES.broke(ticket)
+                log("nas", nas, "not reachable through its link")
+                self.refuse()
+                return self.answer(503, headers={"Retry-After": "60"}, why="nas-unreachable")
             if same:
                 self.drain()
                 log("nas", nas, "already has it")
                 return self.answer(201, json.dumps({"id": same, "status": "duplicate"}).encode(),
                                    {"Content-Type": "application/json", "x-immich-asset-id": same,
                                     "x-immich-status": "duplicate"}, why="already-there")
-            status, reply = self.stream(host, port, auth, name, created, modified, favorite)
+            status, reply, pipe_dead = self.stream(host, port, auth, name, created, modified, favorite)
         finally:
             PIPES.give_back(ticket)
-        if status == 503:
+        # Only a link that cannot be reached at all is closed: the other uploads to the same NAS
+        # share it (Fable 8 Dec, 1.7: one stalled phone closed it under five healthy uploads).
+        if pipe_dead:
             PIPES.broke(ticket)
         if status in (200, 201):
             data = json.loads(reply or b"{}")
@@ -462,11 +488,13 @@ class Handler(BaseHTTPRequestHandler):
                                              "x-immich-status": data.get("status", "")}, why="sent")
         log("nas", nas, "refused one:", status)
         # 401/403 tell iOS the sign-in is wrong; anything else is worth a retry later.
-        why = {503: "nas-unreachable", 413: "too-large"}.get(status, f"photo-server-{status}")
+        why = {503: "nas-unreachable", 413: "too-large", 408: "too-slow", 502: "nas-broke-off"}.get(status, f"photo-server-{status}")
         if status == 400 and not reply:
             why = "upload-broke-off"
-        self.answer(status if status in (400, 401, 403, 413) else 502, reply or b"",
-                    {"Content-Type": "application/json"}, why=why)
+        extra = {"Content-Type": "application/json"}
+        if status == 503:
+            extra["Retry-After"] = "60"
+        self.answer(status if status in (400, 401, 403, 408, 413, 503) else 502, reply or b"", extra, why=why)
 
     def stream(self, host, port, auth, name, created, modified, favorite):
         """Sends the body on to Immich as it arrives, wrapped in Immich's multipart form."""
@@ -485,6 +513,7 @@ class Handler(BaseHTTPRequestHandler):
         tail = f"\r\n--{boundary}--\r\n".encode()
         sent = [0]
         broke = [None]
+        began = time.time()
 
         def body():
             yield head
@@ -494,8 +523,14 @@ class Handler(BaseHTTPRequestHandler):
                     if sent[0] > LIMIT:
                         broke[0] = 413
                         return
+                    took = time.time() - began
+                    if took > MAX_UPLOAD_SECONDS or (took > RATE_GRACE and sent[0] / took < MIN_RATE):
+                        broke[0] = 408
+                        return
                     yield part
-            except (ConnectionError, ValueError):
+            except (ConnectionError, ValueError, OSError):
+                # The phone stopped sending (a read timeout is an OSError): its upload ends; the
+                # link to the NAS is not at fault.
                 broke[0] = 400
                 return
             yield tail
@@ -508,22 +543,52 @@ class Handler(BaseHTTPRequestHandler):
             headers["Content-Length"] = str(len(head) + int(length) + len(tail))
         conn = http.client.HTTPConnection(host, port, timeout=600)
         try:
-            conn.request("POST", "/api/assets", body=body(), headers=headers, encode_chunked=chunked)
-            if broke[0]:
+            try:
+                conn.connect()
+            except OSError as e:
+                # The link's own port does not answer: the link is dead.
                 self.close_connection = True
-                return broke[0], b""
-            resp = conn.getresponse()
-            return resp.status, resp.read()
-        except OSError as e:
-            self.close_connection = True
-            log("upload to the NAS broke off:", type(e).__name__)
-            return 503, json.dumps({"message": "photo server not reachable"}).encode()
+                log("link to the NAS is down:", type(e).__name__)
+                return 503, json.dumps({"message": "photo server not reachable"}).encode(), True
+            try:
+                conn.request("POST", "/api/assets", body=body(), headers=headers, encode_chunked=chunked)
+                if broke[0]:
+                    self.close_connection = True
+                    return broke[0], b"", False
+                resp = conn.getresponse()
+                return resp.status, resp.read(), False
+            except OSError as e:
+                if broke[0]:
+                    self.close_connection = True
+                    return broke[0], b"", False
+                # The NAS's side broke off mid-upload; the link stays for the others.
+                self.close_connection = True
+                log("upload to the NAS broke off:", type(e).__name__)
+                return 502, json.dumps({"message": "photo server broke off"}).encode(), False
         finally:
             conn.close()
 
 
+class LinkDown(Exception):
+    """The link to a NAS answered nothing at all."""
+
+
+def group(address):
+    """The address limits count by: an IPv6 address by its /64, anything else as it is."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
 def same_item(host, port, auth, name, created):
-    """The id of an item the NAS already holds as the same picture, or None."""
+    """The id of an item the NAS already holds as the same picture, or None. Raises LinkDown
+    when the link answers nothing (rather than taking that for "not there")."""
     try:
         when = datetime.fromisoformat(created.replace("Z", "+00:00"))
     except ValueError:
@@ -535,6 +600,11 @@ def same_item(host, port, auth, name, created):
     ask = {"originalFileName": name, "type": kind, "takenAfter": stamp(when - SLACK),
            "takenBefore": stamp(when + SLACK), "withDeleted": False, "page": 1, "size": 50}
     conn = http.client.HTTPConnection(host, port, timeout=30)
+    try:
+        conn.connect()
+    except OSError:
+        conn.close()
+        raise LinkDown()
     try:
         headers = dict(auth)
         headers.update({"Content-Type": "application/json", "Accept": "application/json"})
