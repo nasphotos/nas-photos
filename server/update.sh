@@ -1,16 +1,25 @@
 #!/bin/sh
 # Brings the nasphotos.app server up to date with this repository: the upload relay
-# (relay/relay.py) and the website (site/). Run as root on the server:
+# (relay/relay.py) and the website (site/). Run as root on the server, with the commit to
+# install and the SHA-256 of that commit's relay.py, both given with the command:
 #
-#   curl -fsSL -o /root/update.sh https://raw.githubusercontent.com/nasphotos/nas-photos/main/server/update.sh && sh /root/update.sh
+#   sh update.sh COMMIT RELAY_SHA256
 #
-# It changes nothing else, and keeps the previous relay as relay.py.old.
+# Nothing is taken from whatever happens to be on main: the commit is fetched by its id and
+# the relay must match the checksum, or nothing changes. Keeps the previous relay as
+# relay.py.old. Also closes SSH (port 22): the server is looked after from the Hetzner
+# console, and the relay sees every connect code. To open it again: ufw allow 22/tcp
 set -eu
+commit=${1:?give the commit to install}
+want=${2:?give the SHA-256 of relay.py}
+case "$commit" in *[!0-9a-f]*|"") echo "not a commit id"; exit 1;; esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-curl -fsSL -o "$work/repo.tgz" https://codeload.github.com/nasphotos/nas-photos/tar.gz/refs/heads/main
-tar xzf "$work/repo.tgz" -C "$work"
-src="$work/nas-photos-main"
+curl -fsSL -o "$work/repo.tgz" "https://codeload.github.com/nasphotos/nas-photos/tar.gz/$commit"
+mkdir "$work/src"
+tar xzf "$work/repo.tgz" -C "$work/src" --strip-components 1
+src="$work/src"
+echo "$want  $src/relay/relay.py" | sha256sum -c - || { echo "relay.py does not match: nothing changed"; exit 1; }
 
 # The link program the relay dials each NAS with. (The server's first set-up asked tar for
 # "dumbpipe" where the archive holds "./dumbpipe", so it was never installed and every upload
@@ -46,3 +55,13 @@ sleep 2
 curl -fsS -o /dev/null -w "relay health %{http_code}\n" http://127.0.0.1:8080/health
 # The relay must be able to start the link program as its own user.
 if runuser -u relay -- /usr/local/bin/dumbpipe --version >/dev/null 2>&1; then echo "relay can run the link program"; else echo "PROBLEM: the relay user cannot run the link program"; fi
+
+# SSH: no password logins, and the port closed (the Hetzner console still works).
+if ufw status | grep -q "^22/tcp"; then
+  ufw delete allow 22/tcp >/dev/null
+  echo "ssh port closed"
+fi
+mkdir -p /etc/ssh/sshd_config.d
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/10-nasphotos.conf
+systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+echo "installed commit $commit"
