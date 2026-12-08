@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests the relay against a stand-in Immich (no NAS, no dumbpipe): TEST_TARGET points every
 ticket at the stand-in. Run: python3 relay/test_relay.py"""
-import email.parser, email.policy, http.client, json, os, subprocess, sys, threading, time
+import email.parser, email.policy, http.client, json, os, socket, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,7 +51,7 @@ class Immich(BaseHTTPRequestHandler):
             msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(
                 b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body)
             parts = {p.get_param("name", header="content-disposition"): p for p in msg.iter_parts()}
-            received.append({"name": parts["filename"].get_content().strip(),
+            received.append({"name": parts["filename"].get_payload(decode=True).decode("utf-8").strip(),
                              "created": parts["fileCreatedAt"].get_content().strip(),
                              "data": parts["assetData"].get_payload(decode=True)})
             return self.reply(201, {"id": f"new-{len(received)}", "status": "created"})
@@ -62,7 +62,7 @@ def main():
     immich = ThreadingHTTPServer(("127.0.0.1", 0), Immich)
     threading.Thread(target=immich.serve_forever, daemon=True).start()
     env = dict(os.environ, PORT="18765", TEST_TARGET=f"127.0.0.1:{immich.server_address[1]}",
-               LIMIT_PER_ADDRESS="2")
+               LIMIT_PER_ADDRESS="2", MAX_THREADS="4", READ_TIMEOUT="2")
     relay = subprocess.Popen([sys.executable, os.path.join(HERE, "relay.py")], env=env,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     time.sleep(0.8)
@@ -97,9 +97,16 @@ def main():
         check("chunked body reaches Immich", s == 201 and received[-1]["data"] == b"photo-bytes-two", (s, received[-1:]))
         n = len(received)
         s, h, _ = send(body=b"other bytes of the same picture",
-                       headers={"x-filename": "img_0001.heic", "x-created": "2025-06-01T12:00:00Z"})
+                       headers={"x-filename": "img_0001.heic", "x-created": "2025-06-01T12:00:00Z",
+                                "x-match": "name-time"})
         check("a picture the NAS already has is not sent again", s == 201 and len(received) == n
               and h.get("x-immich-status") == "duplicate" and h.get("x-immich-asset-id") == "folder-copy", (s, h))
+        # An edit and the original under it share a name and a moment: both must arrive.
+        for data in (b"the edited render", b"the untouched original"):
+            s, h, _ = send(body=data, headers={"x-filename": "IMG_0001.HEIC", "x-created": "2025-06-01T12:00:00Z"})
+        check("without x-match, two files of one name and moment both arrive",
+              s == 201 and [r["data"] for r in received[-2:]] == [b"the edited render", b"the untouched original"],
+              (s, received[-2:]))
         s, _, _ = send(body=b"x", headers={"x-immich-token": None})
         check("no sign-in: 401", s == 401, s)
         s, _, _ = send(body=b"x", headers={"x-immich-token": "wrong"})
@@ -125,6 +132,42 @@ def main():
         s, _, _ = send(body=b"odd-name", headers={"x-filename": 'a"b\\c.jpg', "x-created": "yesterday"})
         check("a filename is cleaned and a bad date is replaced", s == 201 and received[-1]["name"] == "abc.jpg"
               and received[-1]["created"] != "yesterday", received[-1:])
+
+        s, _, _ = send(body=b"named", headers={"x-filename": "Caf%C3%A9%20%E6%9D%B1%E4%BA%AC.HEIC",
+                                               "x-filename-encoding": "percent"})
+        check("a percent-encoded name arrives whole", s == 201 and received[-1]["name"] == "Café 東京.HEIC", received[-1:])
+
+        def raw(head, extra=b""):
+            c = socket.create_connection(("127.0.0.1", 18765), timeout=5)
+            c.sendall(head + extra)
+            return c
+
+        # A refused upload's body is not read: 100 MB declared, 70 KB sent, answer at once.
+        c = raw(b"POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 104857600\r\n\r\n", b"x" * 70000)
+        t0 = time.time()
+        reply = b""
+        while b"\r\n\r\n" not in reply:
+            part = c.recv(4096)
+            if not part:
+                break
+            reply += part
+        check("a refused upload is answered without reading its body",
+              reply.startswith(b"HTTP/1.1 401") and b"Connection: close" in reply and time.time() - t0 < 1.5, (reply, time.time() - t0))
+        c.close()
+
+        # Every thread held by a silent client: the next is told the relay is busy, then
+        # silent clients are let go after READ_TIMEOUT and service comes back.
+        idle = [raw(b"") for _ in range(4)]
+        time.sleep(0.3)
+        c = raw(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+        reply = c.recv(4096)
+        check("past the thread cap: 503 relay-busy", reply.startswith(b"HTTP/1.1 503") and b"relay-busy" in reply, reply[:80])
+        c.close()
+        time.sleep(2.6)
+        s, _, _ = send(method="GET", path="/health")
+        check("silent clients are let go, service comes back", s == 200, s)
+        for c in idle:
+            c.close()
         print(f"{passed} of {passed + failed} passed")
     finally:
         relay.terminate()

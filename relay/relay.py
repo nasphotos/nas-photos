@@ -16,6 +16,7 @@ Request (from the app's upload extension):
   x-immich-token the phone's own Immich sign-in, passed on; Immich decides who may upload
   x-immich-auth  "bearer" or "key"
   x-filename, x-created, x-modified (ISO 8601), x-favorite ("1"/"0")
+  x-filename-encoding "percent" when x-filename is percent-encoded UTF-8 (headers are Latin-1)
 Answer: 201 with x-immich-asset-id and x-immich-status ("created" or "duplicate"), or an error.
 
 Before sending, the relay asks the NAS whether it already holds the same picture as another
@@ -27,15 +28,19 @@ What it refuses, so it cannot be used for anything but this:
   names as the answer for a server without them, so iOS sends whole files);
   a missing sign-in or a ticket that is not an iroh endpoint ticket;
   more uploads at once than LIMIT_PER_ADDRESS from one address or LIMIT_PER_NAS to one NAS;
-  more than MAX_PIPES NAS links open at once.
+  more than MAX_PIPES NAS links open at once (the least recently used idle one is closed first);
+  more than NEW_PIPES_PER_MINUTE new NAS links a minute from one address;
+  more than MAX_THREADS requests at once in all.
+A refused request's body is not read: at most DRAIN_BYTES are taken so the answer can be read,
+then the connection is closed. Reads time out after READ_TIMEOUT seconds of silence.
 It only ever sends to the NAS named in the request, and only to Immich's upload and search.
 Tickets and sign-ins are never logged; a NAS is named in the log by a short hash.
 
 Links to NASes are dumbpipe processes (`dumbpipe connect-tcp`), one per NAS, kept while in use
-and closed after IDLE_SECONDS. For tests, TEST_TARGET=host:port sends every ticket there instead.
+and closed after IDLE_SECONDS, or at once when a connection through them fails. For tests, TEST_TARGET=host:port sends every ticket there instead.
 Python standard library plus the dumbpipe binary.
 """
-import hashlib, http.client, json, os, re, socket, subprocess, tempfile, threading, time, uuid
+import collections, hashlib, http.client, json, os, re, socket, subprocess, tempfile, threading, time, urllib.parse, uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -47,6 +52,11 @@ LIMIT_PER_ADDRESS = int(os.environ.get("LIMIT_PER_ADDRESS", "8"))
 LIMIT_PER_NAS = int(os.environ.get("LIMIT_PER_NAS", "6"))
 MAX_PIPES = int(os.environ.get("MAX_PIPES", "300"))
 IDLE_SECONDS = int(os.environ.get("IDLE_SECONDS", "600"))
+NEW_PIPES_PER_MINUTE = int(os.environ.get("NEW_PIPES_PER_MINUTE", "10"))
+MAX_THREADS = int(os.environ.get("MAX_THREADS", "200"))
+READ_TIMEOUT = int(os.environ.get("READ_TIMEOUT", "120"))
+DRAIN_BYTES = 64 * 1024
+BIND = os.environ.get("BIND", "127.0.0.1")  # behind Caddy; nothing else should reach it
 CHUNK = 1024 * 1024
 TICKET = re.compile(r"^endpoint[a-z2-7]{40,2000}$")  # iroh's base32 endpoint tickets
 STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})$")  # ISO 8601
@@ -82,81 +92,159 @@ class Gate:
                 del self.now[key]
 
 
+class Pipe:
+    """One dumbpipe process dialling one NAS, offered on a local port."""
+    def __init__(self, port, proc, said):
+        self.port, self.proc, self.said = port, proc, said
+        self.used, self.users = time.time(), 0
+        self.ready = threading.Event()   # set once the local port answers
+        self.failed = False              # set if it never did
+
+    def alive(self):
+        return self.proc.poll() is None and not self.failed
+
+
 class Pipes:
-    """One local port per NAS, each a dumbpipe process dialling that NAS's ticket."""
+    """One local port per NAS, each a dumbpipe process dialling that NAS's ticket.
+
+    Every upload to a NAS shares its pipe. The first to ask starts it; the others wait on its
+    `ready` event, so none is handed a port that does not answer yet. A pipe that dies or through
+    which a connection fails is closed at once, so the next upload starts a fresh one."""
     def __init__(self):
-        self.open, self.lock = {}, threading.Lock()  # ticket -> [port, process, last used, users]
+        self.open, self.lock = {}, threading.Lock()  # ticket -> Pipe
+        self.started = collections.defaultdict(collections.deque)  # address -> start times
         threading.Thread(target=self.sweep, daemon=True).start()
 
-    def take(self, ticket):
+    def take(self, ticket, who=""):
         if TEST_TARGET:
             host, port = TEST_TARGET.rsplit(":", 1)
             return host, int(port)
+        mine = False
         with self.lock:
-            entry = self.open.get(ticket)
-            if entry and entry[1].poll() is None:
-                entry[2] = time.time()
-                entry[3] += 1
-                return "127.0.0.1", entry[0]
-            if len(self.open) >= MAX_PIPES:
-                raise OverflowError("too many NAS links open")
-            port = free_port()
-            # What the link program says goes to a nameless file (a pipe nobody reads would fill
-            # and stop it); only its last line is ever looked at, when the link fails.
-            said = tempfile.TemporaryFile()
-            try:
-                proc = subprocess.Popen([DUMBPIPE, "connect-tcp", "--addr", f"127.0.0.1:{port}", ticket],
-                                        stdout=subprocess.DEVNULL, stderr=said)
-            except OSError as e:
-                said.close()
-                # The link program is missing or may not be run: this server's fault, said so.
-                raise ConnectionError(f"link program did not run ({type(e).__name__})")
-            self.open[ticket] = [port, proc, time.time(), 1, said]
+            pipe = self.open.get(ticket)
+            if pipe and not pipe.alive():
+                self._drop(ticket)
+                pipe = None
+            if pipe is None:
+                self._allow_new(who)
+                self._make_room()
+                pipe = self._start(ticket)
+                mine = True
+            pipe.users += 1
+            pipe.used = time.time()
+        if mine:
+            self._wait_until_up(pipe)
+        else:
+            pipe.ready.wait(timeout=12)
+        if pipe.ready.is_set() and pipe.alive():
+            return "127.0.0.1", pipe.port
+        self.give_back(ticket)
+        said = self.close(ticket, pipe)
+        raise ConnectionError("link to the NAS did not start" + (f": {said}" if said else ""))
+
+    def _allow_new(self, who):
+        now, times = time.time(), self.started[who]
+        while times and now - times[0] > 60:
+            times.popleft()
+        if len(times) >= NEW_PIPES_PER_MINUTE:
+            raise OverflowError("too many new NAS links from one address")
+        times.append(now)
+
+    def _make_room(self):
+        if len(self.open) < MAX_PIPES:
+            return
+        idle = [(p.used, t) for t, p in self.open.items() if p.users <= 0]
+        if not idle:
+            raise OverflowError("too many NAS links open")
+        _, oldest = min(idle)
+        self._stop(self._drop(oldest))
+
+    def _start(self, ticket):
+        port = free_port()
+        # What the link program says goes to a nameless file (a pipe nobody reads would fill
+        # and stop it); only its last line is ever looked at, when the link fails.
+        said = tempfile.TemporaryFile()
+        try:
+            proc = subprocess.Popen([DUMBPIPE, "connect-tcp", "--addr", f"127.0.0.1:{port}", ticket],
+                                    stdout=subprocess.DEVNULL, stderr=said)
+        except OSError as e:
+            said.close()
+            # The link program is missing or may not be run: this server's fault, said so.
+            raise ConnectionError(f"link program did not run ({type(e).__name__})")
+        pipe = Pipe(port, proc, said)
+        self.open[ticket] = pipe
+        return pipe
+
+    def _wait_until_up(self, pipe):
         # dumbpipe listens at once and dials the NAS on the first connection.
         for _ in range(100):
+            if pipe.proc.poll() is not None:
+                break
             try:
-                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-                return "127.0.0.1", port
+                socket.create_connection(("127.0.0.1", pipe.port), timeout=0.2).close()
+                pipe.ready.set()
+                return
             except OSError:
                 time.sleep(0.1)
-        said = self.close(ticket)
-        raise ConnectionError("link to the NAS did not start" + (f": {said}" if said else ""))
+        pipe.failed = True
+        pipe.ready.set()  # wakes those waiting; they see it failed
 
     def give_back(self, ticket):
         with self.lock:
-            if ticket in self.open:
-                self.open[ticket][2] = time.time()
-                self.open[ticket][3] -= 1
+            pipe = self.open.get(ticket)
+            if pipe:
+                pipe.used = time.time()
+                pipe.users -= 1
 
-    def close(self, ticket):
+    def broke(self, ticket):
+        """A connection through this NAS's pipe failed: close it so the next upload starts anew."""
+        self.close(ticket)
+
+    def _drop(self, ticket):
+        return self.open.pop(ticket, None)
+
+    def close(self, ticket, only=None):
+        """Stops the NAS's pipe (or `only` that pipe, if a newer one has taken its place)."""
         with self.lock:
-            entry = self.open.pop(ticket, None)
-        if not entry:
+            pipe = self.open.get(ticket)
+            if only is None or pipe is only:
+                self.open.pop(ticket, None)
+            else:
+                pipe = only
+        return self._stop(pipe)
+
+    @staticmethod
+    def _stop(pipe):
+        if not pipe or pipe.said.closed:
             return ""
-        entry[1].terminate()
+        pipe.proc.terminate()
         # What the link program said as it stopped, for the log, with any connect code cut out.
         try:
-            entry[1].wait(timeout=3)
+            pipe.proc.wait(timeout=3)
         except subprocess.TimeoutExpired:
-            entry[1].kill()
+            pipe.proc.kill()
         try:
-            size = entry[4].seek(0, 2)
-            entry[4].seek(max(0, size - 2000))
-            last = entry[4].read().decode("utf-8", "replace").strip().splitlines()[-1:]
+            size = pipe.said.seek(0, 2)
+            pipe.said.seek(max(0, size - 2000))
+            last = pipe.said.read().decode("utf-8", "replace").strip().splitlines()[-1:]
             return TICKET_ANYWHERE.sub("<code>", last[0])[:200] if last else ""
         except (OSError, ValueError):
             return ""
         finally:
-            entry[4].close()
+            pipe.said.close()
 
     def sweep(self):
         while True:
             time.sleep(30)
             with self.lock:
-                idle = [t for t, e in self.open.items()
-                        if e[3] <= 0 and time.time() - e[2] > IDLE_SECONDS or e[1].poll() is not None]
-            for t in idle:
-                self.close(t)
+                now = time.time()
+                gone = [t for t, p in self.open.items()
+                        if (p.users <= 0 and now - p.used > IDLE_SECONDS) or not p.alive()]
+                pipes = [self.open.pop(t) for t in gone]
+                for who in [w for w, q in self.started.items() if not q or now - q[-1] > 60]:
+                    del self.started[who]
+            for p in pipes:
+                self._stop(p)
 
 
 def free_port():
@@ -170,9 +258,37 @@ BY_ADDRESS = Gate(LIMIT_PER_ADDRESS)
 BY_NAS = Gate(LIMIT_PER_NAS)
 
 
+class Server(ThreadingHTTPServer):
+    """Threads per request, at most MAX_THREADS at once; past that a short 503 and close."""
+    daemon_threads = True
+    request_queue_size = 128
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.slots = threading.BoundedSemaphore(MAX_THREADS)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nx-relay-result: relay-busy\r\n"
+                                b"Retry-After: 30\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "nasphotos-relay/1"
+    timeout = READ_TIMEOUT  # a client that stops sending is let go
 
     def log_message(self, fmt, *args):  # quiet; log() says what matters, without secrets
         pass
@@ -183,6 +299,8 @@ class Handler(BaseHTTPRequestHandler):
         the app as response headers only, so this is how the app learns why."""
         self.send_response(status)
         self.send_header("x-relay-result", why or str(status))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
@@ -191,8 +309,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def address(self):
-        # Behind the TLS front (Caddy) the client's address arrives in X-Forwarded-For.
-        return (self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        # Behind the TLS front (Caddy) the client's address arrives in X-Forwarded-For. The
+        # last entry is the one Caddy wrote; any before it came from the client and prove nothing.
+        return (self.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
                 or self.client_address[0])
 
     def do_GET(self):
@@ -208,18 +327,20 @@ class Handler(BaseHTTPRequestHandler):
 
     do_DELETE = do_PATCH = do_PUT
 
-    def body_chunks(self):
+    def body_chunks(self, piece=CHUNK):
         """The request body as it arrives, whether sent with a length or in chunks."""
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
             while True:
                 size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                if size < 0:
+                    raise ConnectionError("negative chunk size")
                 if size == 0:
                     while self.rfile.readline() not in (b"\r\n", b"\n", b""):
                         pass
                     return
                 left = size
                 while left:
-                    part = self.rfile.read(min(CHUNK, left))
+                    part = self.rfile.read(min(piece, left))
                     if not part:
                         raise ConnectionError("body ended early")
                     left -= len(part)
@@ -228,30 +349,45 @@ class Handler(BaseHTTPRequestHandler):
         else:
             left = int(self.headers.get("Content-Length", "0"))
             while left:
-                part = self.rfile.read(min(CHUNK, left))
+                part = self.rfile.read(min(piece, left))
                 if not part:
                     raise ConnectionError("body ended early")
                 left -= len(part)
                 yield part
 
+    def refuse(self):
+        """Before a refusal: read at most DRAIN_BYTES of the body (so a small request's sender
+        is ready to read the answer), never the rest, and close the connection after."""
+        self.close_connection = True
+        try:
+            self.connection.settimeout(0.5)  # only what has already arrived, near enough
+            got = 0
+            for part in self.body_chunks(piece=16 * 1024):
+                got += len(part)
+                if got >= DRAIN_BYTES:
+                    break
+        except (ConnectionError, ValueError, OSError):
+            pass
+
     def drain(self):
+        """Reads the whole body: only for an upload already accepted (a duplicate)."""
         try:
             for _ in self.body_chunks():
                 pass
-        except (ConnectionError, ValueError):
+        except (ConnectionError, ValueError, OSError):
             self.close_connection = True
 
     def do_POST(self):
         if self.path.split("?")[0].rstrip("/") != "/upload":
-            self.drain()
+            self.refuse()
             return self.answer(404)
         ticket = self.headers.get("x-nas-ticket", "").strip()
         token = self.headers.get("x-immich-token", "")
         if not token:
-            self.drain()
+            self.refuse()
             return self.answer(401, why="no-sign-in")
         if not TICKET.match(ticket):
-            self.drain()
+            self.refuse()
             return self.answer(400, b'{"message":"no NAS named"}', {"Content-Type": "application/json"}, why="no-connect-code")
         length = self.headers.get("Content-Length")
         if length is not None and not length.isdigit():
@@ -262,11 +398,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(413, why="too-large")
         who, nas = self.address(), tag(ticket)
         if not BY_ADDRESS.enter(who):
-            self.drain()
+            self.refuse()
             return self.answer(429, headers={"Retry-After": "30"}, why="busy-address")
         if not BY_NAS.enter(ticket):
             BY_ADDRESS.leave(who)
-            self.drain()
+            self.refuse()
             return self.answer(429, headers={"Retry-After": "30"}, why="busy-nas")
         try:
             self.relay(ticket, nas, token)
@@ -283,7 +419,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def relay(self, ticket, nas, token):
         auth = {"x-api-key": token} if self.headers.get("x-immich-auth") == "key" else {"Authorization": "Bearer " + token}
-        name = SAFE_NAME.sub("", os.path.basename(self.headers.get("x-filename", ""))) or "upload"
+        name = self.headers.get("x-filename", "")
+        if self.headers.get("x-filename-encoding", "").lower() == "percent":
+            name = urllib.parse.unquote(name, errors="replace")
+        name = SAFE_NAME.sub("", os.path.basename(name)) or "upload"
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         created = self.headers.get("x-created", "")
         created = created if STAMP.match(created) else now
@@ -291,14 +430,19 @@ class Handler(BaseHTTPRequestHandler):
         modified = modified if STAMP.match(modified) else created
         favorite = "true" if self.headers.get("x-favorite") == "1" else "false"
         try:
-            host, port = PIPES.take(ticket)
+            host, port = PIPES.take(ticket, self.address())
         except (OverflowError, ConnectionError) as e:
             log("nas", nas, "not reachable:", e)
-            self.drain()
-            why = "relay-cannot-run-link" if "did not run" in str(e) else "link-did-not-start"
+            self.refuse()
+            why = ("relay-cannot-run-link" if "did not run" in str(e) else
+                   "relay-busy" if isinstance(e, OverflowError) else "link-did-not-start")
             return self.answer(503, headers={"Retry-After": "60"}, why=why)
         try:
-            same = same_item(host, port, auth, name, created)
+            # Matching by name and moment is only for an unedited picture's own file; the
+            # phone says so. An edit, the original under it and a Live movie share a name and
+            # a moment with each other, so they go to the photo server, whose checksum is exact.
+            wants_match = self.headers.get("x-match", "").lower() == "name-time"
+            same = same_item(host, port, auth, name, created) if wants_match else None
             if same:
                 self.drain()
                 log("nas", nas, "already has it")
@@ -308,6 +452,8 @@ class Handler(BaseHTTPRequestHandler):
             status, reply = self.stream(host, port, auth, name, created, modified, favorite)
         finally:
             PIPES.give_back(ticket)
+        if status == 503:
+            PIPES.broke(ticket)
         if status in (200, 201):
             data = json.loads(reply or b"{}")
             log("nas", nas, "took one:", data.get("status"))
@@ -330,8 +476,12 @@ class Handler(BaseHTTPRequestHandler):
             return f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
         head = b"".join([field("fileCreatedAt", created), field("fileModifiedAt", modified),
                          field("isFavorite", favorite), field("filename", name)])
-        head += (f'--{boundary}\r\nContent-Disposition: form-data; name="assetData"; filename="{name}"\r\n'
-                 "Content-Type: application/octet-stream\r\n\r\n").encode()
+        # The file part's name as plain ASCII, and whole in RFC 5987 form for a name that is not
+        # (Immich takes the "filename" field above first; this keeps the part well formed).
+        plain = name.encode("ascii", "replace").decode().replace("?", "_")
+        whole = urllib.parse.quote(name, safe="")
+        head += (f'--{boundary}\r\nContent-Disposition: form-data; name="assetData"; filename="{plain}"; '
+                 f"filename*=UTF-8''{whole}\r\nContent-Type: application/octet-stream\r\n\r\n").encode()
         tail = f"\r\n--{boundary}--\r\n".encode()
         sent = [0]
         broke = [None]
@@ -416,5 +566,5 @@ def same_item(host, port, auth, name, created):
 
 
 if __name__ == "__main__":
-    log(f"listening on {PORT}" + (f", test target {TEST_TARGET}" if TEST_TARGET else ""))
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    log(f"listening on {BIND}:{PORT}" + (f", test target {TEST_TARGET}" if TEST_TARGET else ""))
+    Server((BIND, PORT), Handler).serve_forever()
