@@ -1,0 +1,24 @@
+[Unit]
+Description=NAS Photos upload relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=relay
+Environment=PORT=8080 DUMBPIPE=/usr/local/bin/dumbpipe HOME=/tmp TMPDIR=/tmp
+ExecStart=/usr/bin/python3 /opt/nasphotos-relay/relay.py
+Restart=always
+RestartSec=2
+TimeoutStopSec=30
+LimitNOFILE=65536
+TasksMax=4096
+MemoryMax=1536M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

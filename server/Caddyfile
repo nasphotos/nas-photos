@@ -1,0 +1,27 @@
+{
+	email support@__DOMAIN__
+}
+
+upload.__DOMAIN__ {
+	request_body {
+		max_size 20GB
+	}
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+	log {
+		output discard
+	}
+}
+
+__DOMAIN__, www.__DOMAIN__ {
+	root * /srv/site
+	try_files {path} {path}.html
+	file_server
+	header Strict-Transport-Security "max-age=31536000"
+}

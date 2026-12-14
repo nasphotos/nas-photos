@@ -1,0 +1,15 @@
+name: Ask for a feature
+description: Something NAS Photos should do.
+labels: [feature]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What would you like it to do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why does it matter to you?
+      description: What are you trying to get done? This helps more than a solution.

@@ -1,0 +1,54 @@
+# NAS Photos companion: lets the NAS Photos app reach this NAS from anywhere, with nothing made
+# public. It keeps one key in ./state so the connect code never changes, and forwards to the
+# photo server (Immich) on this NAS at port 2283. The connect code is the line that starts with
+# "endpoint" in this container's log, also shown there as a square code to scan. Keep it to
+# yourself.
+name: nasphotos-connect
+services:
+  connect:
+    container_name: nasphotos-connect
+    image: alpine:3
+    network_mode: host
+    restart: always
+    volumes:
+      - ./state:/state
+    environment:
+      TARGET: 127.0.0.1:2283
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        cd /state
+        if [ ! -x dumbpipe ]; then
+          case "$$(uname -m)" in
+            x86_64) ARCH=x86_64; SUM=25823c4fb7d10430740a1b57111108c6950c2eb901874a7ebd894bda5894089d ;;
+            aarch64|arm64) ARCH=aarch64; SUM=a83c683eabf81cae3238ee7bc77169ff1e7766a4019e1ae1b61b1d4d1c5335f8 ;;
+            *) echo "This kind of processor is not supported: $$(uname -m)"; exit 1 ;;
+          esac
+          wget -q -O dp.tgz "https://github.com/n0-computer/dumbpipe/releases/download/v0.40.2/dumbpipe-v0.40.2-linux-$$ARCH.tar.gz"
+          echo "$$SUM  dp.tgz" | sha256sum -c -
+          tar xzf dp.tgz
+          rm dp.tgz
+        fi
+        if [ ! -s secret ]; then
+          (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > secret)
+        fi
+        export IROH_SECRET="$$(cat secret)"
+        # The connect code is also shown as a square code that NAS Photos' camera can scan.
+        command -v qrencode >/dev/null 2>&1 || apk add -q --no-cache libqrencode-tools >/dev/null 2>&1 || true
+        ./dumbpipe listen-tcp --host "$$TARGET" 2>&1 | while IFS= read -r line; do
+          echo "$$line"
+          case "$$line" in
+            *endpoint*)
+              if [ -z "$$shown" ] && command -v qrencode >/dev/null 2>&1; then
+                shown=1
+                code="$$(echo "$$line" | grep -o 'endpoint[a-z0-9]*' | head -n 1)"
+                if [ -n "$$code" ]; then
+                  echo "Scan this with NAS Photos:"
+                  qrencode -t UTF8i -m 2 "$$code"
+                fi
+              fi
+              ;;
+          esac
+        done
