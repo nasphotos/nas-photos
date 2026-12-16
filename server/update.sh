@@ -35,12 +35,27 @@ DUMBPIPE_SHA256="25823c4fb7d10430740a1b57111108c6950c2eb901874a7ebd894bda5894089
 
 work=$(mktemp -d)
 cleanup() { rm -rf "$work"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
-curl -fsSL -o "$work/repo.tgz" "https://codeload.github.com/nasphotos/nas-photos/tar.gz/$commit"
-mkdir "$work/src"
-tar xzf "$work/repo.tgz" -C "$work/src" --strip-components 1
-src="$work/src"
+# Run by hand, wait for any automatic deploy (server/deploy.sh holds this lock and calls us itself).
+if [ -z "${UPDATE_SRC:-}" ] && command -v flock >/dev/null 2>&1; then
+  mkdir -p /var/lib/nasphotos
+  exec 8>/var/lib/nasphotos/deploy.lock
+  flock -w 900 8 || { echo "an automatic deploy is still running"; exit 1; }
+fi
+
+# deploy.sh passes the files it has just verified against the release signature (UPDATE_SRC),
+# so nothing is downloaded again; run by hand, the commit is fetched from GitHub.
+if [ -n "${UPDATE_SRC:-}" ]; then
+  src=$UPDATE_SRC
+  [ -f "$src/relay/relay.py" ] || { echo "UPDATE_SRC has no relay/relay.py"; exit 1; }
+else
+  curl -fsSL -o "$work/repo.tgz" "https://codeload.github.com/nasphotos/nas-photos/tar.gz/$commit"
+  mkdir "$work/src"
+  tar xzf "$work/repo.tgz" -C "$work/src" --strip-components 1
+  src="$work/src"
+fi
 printf '%s  %s\n' "$want" "$src/relay/relay.py" | sha256sum -c - || { echo "relay.py does not match: nothing changed"; exit 1; }
 
 # Install or upgrade the link program the relay dials each NAS with, verified by checksum.
@@ -58,7 +73,29 @@ case "$have_ver" in
 esac
 echo "link program: $(/usr/local/bin/dumbpipe --version)"
 
+# Every check that can fail runs before anything is changed, so a bad commit leaves the server as it was.
 python3 -m py_compile "$src/relay/relay.py"
+if [ -f "$src/server/Caddyfile" ]; then
+  sed 's/__DOMAIN__/nasphotos.app/g' "$src/server/Caddyfile" > "$work/Caddyfile"
+  if command -v caddy >/dev/null 2>&1; then
+    caddy validate --config "$work/Caddyfile" --adapter caddyfile >/dev/null \
+      || { echo "PROBLEM: the new Caddyfile is not valid: relay, site and Caddy unchanged"; exit 1; }
+  fi
+fi
+# The relay must be able to start the link program as its own user.
+if ! runuser -u relay -- /usr/local/bin/dumbpipe --version >/dev/null 2>&1; then
+  echo "PROBLEM: the relay user cannot run the link program: relay, site and Caddy unchanged"
+  exit 1
+fi
+echo "relay can run the link program"
+if [ -d "$src/site" ]; then
+  site_src="$src/site"
+elif [ -d "$src/store/site" ]; then
+  site_src="$src/store/site"
+else
+  echo "PROBLEM: no site directory in archive: relay, site and Caddy unchanged"
+  exit 1
+fi
 mkdir -p /opt/nasphotos-relay
 
 unit_changed=0
@@ -139,11 +176,7 @@ fi
 echo "relay health 200"
 
 # Deploy Caddyfile if present and changed, validating first and rolling back on reload failure.
-if [ -f "$src/server/Caddyfile" ]; then
-  sed 's/__DOMAIN__/nasphotos.app/g' "$src/server/Caddyfile" > "$work/Caddyfile"
-  if command -v caddy >/dev/null 2>&1; then
-    caddy validate --config "$work/Caddyfile" --adapter caddyfile >/dev/null
-  fi
+if [ -f "$work/Caddyfile" ]; then
   if [ ! -f /etc/caddy/Caddyfile ] || ! cmp -s "$work/Caddyfile" /etc/caddy/Caddyfile; then
     had_old_caddy=0
     if [ -f /etc/caddy/Caddyfile ]; then
@@ -165,22 +198,7 @@ if [ -f "$src/server/Caddyfile" ]; then
   fi
 fi
 
-# The relay must be able to start the link program as its own user.
-if ! runuser -u relay -- /usr/local/bin/dumbpipe --version >/dev/null 2>&1; then
-  echo "PROBLEM: the relay user cannot run the link program"
-  exit 1
-fi
-echo "relay can run the link program"
-
 # Deploy site atomically via versioned release directory + symlink swap (no 404 window).
-if [ -d "$src/site" ]; then
-  site_src="$src/site"
-elif [ -d "$src/store/site" ]; then
-  site_src="$src/store/site"
-else
-  echo "PROBLEM: no site directory in archive"
-  exit 1
-fi
 mkdir -p /srv/site-releases
 rel="/srv/site-releases/${commit}-$(date +%s)-$$"
 rm -rf "$rel"

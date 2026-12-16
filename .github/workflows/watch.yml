@@ -1,0 +1,67 @@
+# Checks the live site and relay every hour, and that the server runs the newest release.
+# A failed run makes GitHub email this account, which is how a down relay or a failed or stuck
+# deploy gets noticed. GitHub turns scheduled workflows off after 60 days without a push to the
+# repository (it emails first): turn it back on in the Actions tab.
+name: watch
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Relay and site answer
+        run: |
+          curl -fsS --retry 3 --retry-delay 10 --max-time 30 -o /dev/null https://upload.nasphotos.app/health
+          curl -fsS --retry 3 --retry-delay 10 --max-time 30 -o /dev/null https://nasphotos.app/
+      - name: Server runs the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" > releases.json
+          # Newest by version, as server/deploy.sh picks it.
+          python3 - > latest.txt <<'PY'
+          import json, re
+          pat = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+          rel = [r for r in json.load(open("releases.json"))
+                 if not r["draft"] and not r["prerelease"] and pat.fullmatch(r["tag_name"])]
+          if rel:
+              r = max(rel, key=lambda r: tuple(int(x) for x in r["tag_name"][1:].split(".")))
+              print(r["tag_name"], r["published_at"])
+          PY
+          latest=""; published=""
+          read -r latest published < latest.txt || true
+          if [ -z "${latest:-}" ]; then echo "no release yet"; exit 0; fi
+          curl -fsS --retry 3 --retry-delay 10 --max-time 30 -o deploy.json https://nasphotos.app/deploy.json
+          echo "server: $(cat deploy.json)"
+          python3 - "$latest" "$published" <<'PY'
+          import datetime as dt, json, re, sys
+          latest, published = sys.argv[1], sys.argv[2]
+          s = json.load(open("deploy.json"))
+          now = dt.datetime.now(dt.timezone.utc)
+          when = lambda t: dt.datetime.fromisoformat(t.replace("Z", "+00:00"))
+          ver = lambda t: tuple(int(x) for x in t[1:].split("."))
+          pat = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+          if now - when(s["checked"]) > dt.timedelta(hours=1):
+              sys.exit(f"the server has not looked for releases since {s['checked']}")
+          deployed, hold = s.get("deployed") or "", s.get("hold") or ""
+          if deployed == latest:
+              sys.exit(0)
+          if pat.fullmatch(hold) and ver(latest) <= ver(hold):
+              print(f"rolled back to {deployed}; {latest} is held back")
+              sys.exit(0)
+          # A failure counts only while it is for the newest release (a deleted junk tag does not).
+          if s.get("result") == "failed" and s.get("tag") == latest:
+              sys.exit(f"the deploy of {latest} failed: {s.get('message')}")
+          age = now - when(published)
+          if age > dt.timedelta(hours=1):
+              sys.exit(f"server runs {deployed or 'nothing yet'}, newest release is {latest}")
+          print(f"release {latest} is {age} old; waiting for the server")
+          PY

@@ -20,8 +20,16 @@ upload.__DOMAIN__ {
 }
 
 __DOMAIN__, www.__DOMAIN__ {
-	root * /srv/site
-	try_files {path} {path}.html
-	file_server
 	header Strict-Transport-Security "max-age=31536000"
+	# What the last automatic deploy did (server/deploy.sh); outside the site, so a site swap keeps it.
+	handle /deploy.json {
+		root * /var/lib/nasphotos/public
+		header Cache-Control "no-store"
+		file_server
+	}
+	handle {
+		root * /srv/site
+		try_files {path} {path}.html
+		file_server
+	}
 }

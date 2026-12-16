@@ -1,0 +1,9 @@
+[Unit]
+Description=Deploy the newest signed NAS Photos release
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nasphotos-deploy
+TimeoutStartSec=15min
