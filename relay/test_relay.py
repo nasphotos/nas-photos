@@ -3,7 +3,7 @@
 ticket at the stand-in. Covers happy paths plus protocol, security, framing, OOM, rate-limit,
 early-401, header-injection, OpenAPI search-shape, and log-hygiene invariants.
 Run: python3 relay/test_relay.py"""
-import email.parser, email.policy, http.client, json, os, socket, subprocess, sys, threading, time
+import base64, email.parser, email.policy, hashlib, http.client, json, os, socket, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -11,6 +11,21 @@ ROOT = os.path.dirname(HERE)
 TICKET = "endpoint" + "a" * 60
 SECRET_TOKEN = "secret-upload-key-9f8e7d6c"
 KNOWN = ("IMG_0001.HEIC", "2025-06-01T12:00:00.000Z")  # already on the stand-in as a folder copy
+KNOWN_BODY = b"the very bytes of the same picture"
+ME, PARTNER = "user-me", "user-partner"
+
+
+def asset(id, owner=ME, size=len(KNOWN_BODY), name=KNOWN[0], at=KNOWN[1], library="folder-1", **more):
+    """An asset as Immich 3.4.2's search answers it with withExif (the fields the relay reads)."""
+    path_sha1 = base64.b64encode(hashlib.sha1(id.encode()).digest()).decode()
+    return {"id": id, "ownerId": owner, "libraryId": library, "originalFileName": name, "fileCreatedAt": at,
+            "type": "IMAGE", "checksum": path_sha1, "isTrashed": False, "isOffline": False,
+            "visibility": "timeline", "livePhotoVideoId": None, "exifInfo": {"fileSizeInByte": size}, **more}
+
+
+library = [asset("folder-copy")]  # what the caller's search answers: their own and partners' assets
+behave = set()                    # how the stand-in misbehaves, by word
+asked = []                        # paths of the questions put to it
 received = []
 slow_gate = threading.Event()
 
@@ -96,15 +111,49 @@ class Immich(BaseHTTPRequestHandler):
         if self.headers.get("x-api-key") != SECRET_TOKEN and self.headers.get("Authorization") != "Bearer " + SECRET_TOKEN:
             return self.reply(401, {"message": "bad sign-in"})
         if self.path == "/api/search/metadata":
+            asked.append(self.path)
+            if "slow" in behave:
+                time.sleep(0.8)
+            if "search-500" in behave:
+                return self.reply(500, {"message": "no"})
             ask = json.loads(body)
-            # Supports current Immich v3.2+ `filter` schema (not deprecated flat fields).
-            filt = ask.get("filter") or {}
-            fname = ((filt.get("originalFileName") or {}).get("like") or "").lower()
-            items = []
-            if fname == KNOWN[0].lower():
-                items = [{"id": "folder-copy", "originalFileName": KNOWN[0], "fileCreatedAt": KNOWN[1],
-                          "isTrashed": False}]
+            # The v3.2+ `filter` form. An older server drops it unread and answers with everything.
+            items = library
+            if "old-server" not in behave:
+                filt = ask.get("filter") or {}
+                like = ((filt.get("originalFileName") or {}).get("like") or "").lower()
+                size = (filt.get("fileSizeInBytes") or {}).get("eq")
+                items = [i for i in items if like in i["originalFileName"].lower()
+                         and (size is None or (i.get("exifInfo") or {}).get("fileSizeInByte") == size)]
+            if not ask.get("withExif"):
+                items = [{k: v for k, v in i.items() if k != "exifInfo"} for i in items]
             return self.reply(200, {"assets": {"items": items, "nextPage": None}})
+        if self.path == "/api/assets/bulk-upload-check":
+            # As Immich: only the caller's own assets are looked at (getByChecksums by ownerId).
+            asked.append(self.path)
+            if "slow" in behave:
+                time.sleep(0.8)
+            for status in (401, 403, 500):
+                if f"check-{status}" in behave:
+                    return self.reply(status, {"message": "no"})
+            if "check-odd" in behave:
+                return self.reply(200, {"results": [None, 7, {"id": ["x"]}, {"id": "folder-copy", "action": "reject"}]})
+            mine = {i["checksum"]: i for i in library if i["ownerId"] == ME}
+            out = []
+            for one in json.loads(body)["assets"]:
+                have = mine.get(one["checksum"])
+                out.append({"id": one["id"], "action": "reject", "reason": "duplicate", "assetId": have["id"],
+                            "isTrashed": have.get("isTrashed", False)} if have else {"id": one["id"], "action": "accept"})
+            for one in out:
+                if "check-accept" in behave:
+                    one["action"] = "accept"
+                if "check-reason" in behave:
+                    one["reason"] = "unsupported-format"
+                if "check-trashed" in behave:  # trashed between the two questions
+                    one["isTrashed"] = True
+                if "check-no-state" in behave:
+                    one.pop("isTrashed", None)
+            return self.reply(200, {"results": out})
         if self.path == "/api/assets":
             msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(
                 b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body)
@@ -183,11 +232,77 @@ def main():
         s, _, _ = send(body=b"photo-bytes-two", chunked=True, headers={"x-filename": "IMG_0003.HEIC"})
         check("chunked body reaches Immich", s == 201 and received[-1]["data"] == b"photo-bytes-two", (s, received[-1:]))
         n = len(received)
-        s, h, _ = send(body=b"other bytes of the same picture",
-                       headers={"x-filename": "img_0001.heic", "x-created": "2025-06-01T12:00:00Z",
-                                "x-match": "name-time"})
-        check("a picture the NAS already has is not sent again", s == 201 and len(received) == n
-              and h.get("x-immich-status") == "duplicate" and h.get("x-immich-asset-id") == "folder-copy", (s, h))
+        dup = {"x-filename": "img_0001.heic", "x-created": "2025-06-01T12:00:00Z", "x-match": "name-time"}
+        s, h, _ = send(body=KNOWN_BODY, headers=dup)
+        check("own identical folder copy: not sent again", s == 201 and len(received) == n
+              and h.get("x-immich-status") == "duplicate" and h.get("x-immich-asset-id") == "folder-copy"
+              and h.get("x-relay-result") == "already-there", (s, h))
+
+        # "Already there" lets the phone's copy be removed: only for the caller's own, identical
+        # file. In every other case the file must arrive at the NAS.
+        def matched(items, how=(), headers=None, body=KNOWN_BODY, chunked=False):
+            """The id answered as already there, or None when the file itself reached the NAS."""
+            library[:], n = items, len(received)
+            behave.update(how)
+            del asked[:]
+            try:
+                for _ in range(20):
+                    s, h, _ = send(body=body, headers=dict(dup, **(headers or {})), chunked=chunked)
+                    if s != 429:  # the last answer can arrive a moment before its place is free
+                        break
+                    time.sleep(0.05)
+            finally:
+                behave.clear()
+                library[:] = [asset("folder-copy")]
+            if h.get("x-relay-result") == "already-there" and len(received) == n:
+                return h.get("x-immich-asset-id")
+            whole = s == 201 and len(received) == n + 1 and received[-1]["data"] == body
+            return None if whole else f"neither: {s} {h.get('x-relay-result')}"
+
+        def sent(name, *args, **kw):
+            got = matched(*args, **kw)
+            check(name + ": sent", got is None, got)
+
+        sent("[own] a partner's identical photo", [asset("theirs", PARTNER)])
+        got = matched([asset("theirs", PARTNER), asset("mine", at="2025-06-01T14:00:00.000Z")])
+        check("[own] a partner's nearer copy does not hide my own", got == "mine", got)
+        # One folder, a library of each person's: two rows with one checksum (it is of the path).
+        path = {"checksum": "A" * 27 + "="}
+        got = matched([asset("theirs", PARTNER, **path), asset("mine", at="2025-06-01T14:00:00.000Z", **path)])
+        check("[own] one folder in both libraries: my row is named, not the partner's nearer one", got == "mine", got)
+        sent("[own] the same with my row in the trash", [asset("theirs", PARTNER, **path), asset("mine", isTrashed=True, **path)])
+        sent("[size] own photo of the same name and moment, another size", [asset("edited", size=len(KNOWN_BODY) + 1)])
+        sent("[size] the same from a server that ignores the filter", [asset("edited", size=len(KNOWN_BODY) + 1)], ["old-server"])
+        sent("[size] size not read yet (null)", [asset("new", size=None)], ["old-server"])
+        sent("[size] no exifInfo in the answer", [asset("new", exifInfo=None)], ["old-server"])
+        sent("[size] size as text", [asset("new", size=str(len(KNOWN_BODY)))], ["old-server"])
+        sent("[size] a body of unknown length (chunked)", [asset("folder-copy")], chunked=True)
+        check("[size] and the NAS is not even asked", asked == [], asked)
+        sent("[old] a partner's photo from a server that ignores the filter", [asset("theirs", PARTNER)], ["old-server"])
+        sent("[old] another photo from a server that ignores the filter", [asset("other", name="IMG_0002.HEIC")], ["old-server"])
+        got = matched([asset("other", name="IMG_0002.HEIC"), asset("folder-copy")], ["old-server"])
+        check("[old] but my own copy among them is found", got == "folder-copy", got)
+        sent("[error] search fails", [asset("folder-copy")], ["search-500"])
+        sent("[error] both questions together outlast the one deadline", [asset("folder-copy")], ["slow"])
+        for why in ("check-500", "check-403", "check-401", "check-odd", "check-accept", "check-reason",
+                    "check-trashed", "check-no-state"):
+            sent(f"[error] whose it is cannot be learned ({why})", [asset("folder-copy")], [why])
+        sent("[state] my copy is in the trash", [asset("gone", isTrashed=True)])
+        sent("[state] my copy's file is missing from the folder", [asset("gone", isOffline=True)])
+        sent("[state] my copy is hidden", [asset("gone", visibility="hidden")])
+        for field in ("isTrashed", "isOffline", "visibility", "type", "libraryId", "checksum"):
+            bare = asset("bare")
+            del bare[field]
+            sent(f"[state] the answer leaves out {field}", [bare])
+        sent("[state] a video under a photo's name", [asset("odd", type="VIDEO")], ["old-server"])
+        sent("[state] another moment", [asset("later", at="2025-06-01T12:00:09.000Z")])
+        sent("[state] the phone gave no moment", [asset("folder-copy")], headers={"x-created": "yesterday"})
+        sent("[state] an uploaded copy: Immich compares its checksum itself", [asset("uploaded", library=None)])
+        live = {"x-live": "1"}
+        sent("[live] a Live Photo's still whose movie half is not there", [asset("still")], headers=live)
+        got = matched([asset("still", livePhotoVideoId="movie")], headers=live)
+        check("[live] with its movie half it is already there", got == "still", got)
+
         # An edit and the original under it share a name and a moment: both must arrive.
         for data in (b"the edited render", b"the untouched original"):
             s, h, _ = send(body=data, headers={"x-filename": "IMG_0001.HEIC", "x-created": "2025-06-01T12:00:00Z"})
@@ -316,14 +431,18 @@ def main():
         big_chunk = b"10001\r\n" + b"a" * 65537 + b"\r\n0\r\n\r\n"
         r = raw_request(base_hdr + b"Transfer-Encoding: chunked\r\n\r\n" + big_chunk)
         check("[B5] oversized chunked upload rejected: 413", r.startswith(b"HTTP/1.1 413"), r[:160])
-        # Oversized chunked body in drain() (duplicate match) also rejected with 413!
+        # The same when the phone asks to match (a chunked body has no known size: sent on, never matched).
         dup_hdr = base_hdr + b"x-filename: IMG_0001.HEIC\r\nx-created: 2025-06-01T12:00:00Z\r\nx-match: name-time\r\n"
         r = raw_request(dup_hdr + b"Transfer-Encoding: chunked\r\n\r\n" + big_chunk)
-        check("[B5] drain() enforces LIMIT on duplicate match: 413", r.startswith(b"HTTP/1.1 413"), r[:160])
-        # [S3 R2] Truncated chunked body and trailer flood in drain() (duplicate match) MUST return 400, never 201!
+        check("[B5] oversized chunked upload asking to match rejected: 413", r.startswith(b"HTTP/1.1 413"), r[:160])
+        # [S3 R2] Truncated chunked body and trailer flood when asking to match MUST return 400, never 201!
         r = raw_request(dup_hdr + b"Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n", shutdown_write=True)
         check("[S3 R2] truncated chunked duplicate returns 400 upload-broke-off (never 201)",
               r.startswith(b"HTTP/1.1 400") and b"upload-broke-off" in r, r[:160])
+        n_before = len(received)
+        r = raw_request(dup_hdr + b"Content-Length: %d\r\n\r\n" % len(KNOWN_BODY) + KNOWN_BODY[:9], shutdown_write=True)
+        check("a duplicate that breaks off part way returns 400 upload-broke-off (never 201)",
+              r.startswith(b"HTTP/1.1 400") and b"upload-broke-off" in r and len(received) == n_before, r[:160])
         # Trailer flood (> 32 trailers) rejected.
         trailers = b"0\r\n" + (b"X-T: 1\r\n" * 40) + b"\r\n"
         r = raw_request(base_hdr + b"Transfer-Encoding: chunked\r\n\r\n" + trailers)
@@ -438,7 +557,7 @@ def main():
               and not R.valid_stamp("0001-01-01T00:00:00Z") and not R.valid_stamp("9999-12-31T23:59:59Z"))
         # Validate same_item() search body uses current Immich v3.4.2 filter schema.
         # In the full private repo (where tools/ exists), fail loudly if the spec is missing.
-        body_obj = R.search_body_for_same_item("IMG_0001.HEIC", "2025-06-01T12:00:00Z")
+        body_obj = R.search_body_for_same_item("IMG_0001.HEIC", "2025-06-01T12:00:00Z", 1234)
         in_full_repo = os.path.isdir(os.path.join(ROOT, "tools"))
         spec_path = os.path.join(ROOT, "tools", "immich-openapi-v3.4.2.json")
         if in_full_repo:
@@ -461,6 +580,13 @@ def main():
                   set(body_obj.keys()) <= {"filter", "size", "orderBy", "cursor", "withExif"}
                   and ops_ok
                   and body_obj["orderBy"]["field"] in order_enum, body_obj)
+            schemas = spec["components"]["schemas"]
+            check("[own] the ownership check matches OpenAPI 3.4.2 and an upload key may ask it",
+                  set(schemas["AssetBulkUploadCheckItem"]["properties"]) == {"id", "checksum"}
+                  and {"id", "action", "reason", "assetId", "isTrashed"} <= set(schemas["AssetBulkUploadCheckResult"]["properties"])
+                  and spec["paths"]["/assets/bulk-upload-check"]["post"].get("x-immich-permission") == "asset.upload"
+                  and spec["paths"]["/search/metadata"]["post"].get("x-immich-permission") == "asset.read",
+                  spec["paths"]["/assets/bulk-upload-check"]["post"].get("x-immich-permission"))
 
         # [S6 R2] Verify relay/cloud-init.yaml matches its single-source files when present.
         if in_full_repo or os.path.exists(os.path.join(ROOT, "relay", "cloud-init.yaml")):

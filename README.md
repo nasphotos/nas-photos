@@ -27,6 +27,8 @@ the app, so anyone can read exactly what they do:
   background to one fixed web address, so the app sends background uploads there, and the relay
   passes each one straight through to your NAS. Nothing is stored: the file is streamed
   through as it arrives. Tickets and sign-ins are never logged.
+  A file is skipped as "already there" only when one of your own folders on the NAS holds a file
+  with the same name, moment and exact size; anything less certain is sent.
 - [`companion/`](companion): the small helper you can run on your NAS so the app can reach it
   from anywhere with a connect code, without opening a port or making anything public. It uses
   [dumbpipe](https://github.com/n0-computer/dumbpipe) (iroh).

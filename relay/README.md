@@ -15,12 +15,13 @@ code, rewriting it into the form Immich expects.
 
 - The body is **streamed** to your NAS as it arrives. No file is written; nothing is kept.
 - It only sends to the NAS named by the connect code in the request, and only to Immich's
-  upload and search endpoints. It cannot be used to reach any other address.
+  upload, search and checksum-check endpoints. It cannot be used to reach any other address.
 - Your Immich sign-in is passed through to your NAS; Immich decides whether the upload is
   allowed. The relay holds no accounts.
 - Logs never contain a connect code or a sign-in; a NAS appears as a short hash.
-- Before uploading, it asks your NAS whether the same picture is already there under another
-  file name, and skips it if so.
+- Before uploading, it asks your NAS whether one of your own folders already holds the same file
+  (same name, moment and exact size), and skips it if so. If anything about that is not certain,
+  the file is sent: two copies are better than losing one.
 
 The full description of the request and every refusal is at the top of `relay.py`.
 
@@ -28,6 +29,7 @@ The full description of the request and every refusal is at the top of `relay.py
 
 ```
 python3 test_relay.py
+python3 test_pipes.py
 ```
 
-runs it against a stand-in Immich (no NAS needed).
+run it against a stand-in Immich (no NAS needed).

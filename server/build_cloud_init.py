@@ -63,8 +63,10 @@ def _read_site(name):
 
 def _yaml_file(path, permissions, content, compress=False):
     if compress:
-        payload = base64.b64encode(gzip.compress(content.encode("utf-8"), mtime=0)).decode("ascii")
-        wrapped = "\n".join("      " + payload[i:i + 76] for i in range(0, len(payload), 76))
+        packed = gzip.compress(content.encode("utf-8"), mtime=0)
+        packed = packed[:9] + b"\xff" + packed[10:]  # "OS unknown": Python versions differ here
+        payload = base64.b64encode(packed).decode("ascii")
+        wrapped = "\n".join("      " + payload[i:i + 1000] for i in range(0, len(payload), 1000))
         return (
             f"  - path: {path}\n"
             f"    permissions: '{permissions}'\n"

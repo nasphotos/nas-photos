@@ -17,11 +17,17 @@ Request (from the app's upload extension):
   x-immich-auth  "key" (or legacy "bearer")
   x-filename, x-created, x-modified (ISO 8601), x-favorite ("1"/"0")
   x-filename-encoding "percent" when x-filename is percent-encoded UTF-8 (headers are Latin-1)
+  x-match        "name-time" when a copy in a NAS folder may stand for this file (see below)
+  x-live         "1" for a Live Photo's still (optional; it can only make matching stricter)
 Answer: 201 with x-immich-asset-id and x-immich-status ("created" or "duplicate"), or an error.
 
-Before sending, the relay asks the NAS whether it already holds the same picture as another
-file (same name, same kind, taken at the same moment: a copy in a NAS folder) and, if so,
-answers "duplicate" without sending the file.
+Before sending, the relay asks the NAS whether one of its folders (an Immich external library)
+already holds this very file, and if so answers "duplicate" without sending it. That answer lets
+the app remove the iPhone's copy, so it is given only when all of this is known: same name, kind,
+moment and exact size in bytes, on show and not in the trash, and in the caller's own library
+(Immich itself is asked whose it is; a partner's photo never counts). Anything unknown means the
+file is sent: a second copy is harmless, a false "already there" loses a photo. A copy that was
+uploaded needs no guess: the file is sent and Immich compares its checksum.
 
 What it refuses, so it cannot be used for anything but this:
   anything but POST /upload, GET /health and OPTIONS (501: no resumable uploads, which Apple
@@ -38,7 +44,7 @@ What it refuses, so it cannot be used for anything but this:
 Limits per address count an IPv6 address by its /64 (one customer's whole network).
 A refused request's body is not read: at most DRAIN_BYTES are taken so the answer can be read,
 then the connection is closed. Reads time out after READ_TIMEOUT seconds of silence.
-It only ever sends to the NAS named in the request, and only to Immich's upload and search.
+It only ever sends to the NAS named in the request, and only to Immich's upload, search and checksum check.
 Tickets and sign-ins are never logged or kept in long-lived maps; a NAS is keyed by a SHA-256
 digest and named in the log by a short hash.
 
@@ -95,6 +101,7 @@ SECRET_ANYWHERE = re.compile(
 )
 SAFE_NAME = re.compile(r'["\\\x00-\x1f\x7f]')  # nothing that could break the multipart form
 SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+SHA1_BASE64 = re.compile(r"^[A-Za-z0-9+/]{27}=$")
 ALLOWED_STATUS = frozenset(("created", "duplicate", ""))
 SLACK = timedelta(hours=14)  # a copy without a time zone can read hours off
 
@@ -874,9 +881,15 @@ class Handler(BaseHTTPRequestHandler):
             # Matching by name and moment is only for an unedited picture's own file; the
             # phone says so. An edit, the original under it and a Live movie share a name and
             # a moment with each other, so they go to the photo server, whose checksum is exact.
-            wants_match = self.headers.get("x-match", "").lower() == "name-time"
+            # Without its exact length (a chunked body) or moment, nothing can be called the same.
+            wants_match = (self.headers.get("x-match", "").lower() == "name-time"
+                           and valid_stamp(self.headers.get("x-created", "")))
+            if wants_match and expected_length is None:
+                log("nas", nas, "no length given: sent without looking for a copy")
+                wants_match = False
             try:
-                same = same_item(host, port, auth, name, created) if wants_match else None
+                same = same_item(host, port, auth, name, created, expected_length,
+                                 live=self.headers.get("x-live") == "1") if wants_match else None
             except Unauthorized as u:
                 log("nas", nas, "refused one:", u.status)
                 self.refuse(expected_length)
@@ -1050,94 +1063,128 @@ def group(address):
     return str(ip)
 
 
-def search_body_for_same_item(name, created):
-    """Immich v3.2+ `/api/search/metadata` body (current `filter` form, valid against OpenAPI 3.4.2)."""
+def kind_of(name):
+    return "VIDEO" if os.path.splitext(name)[1].lower() in (".mov", ".mp4", ".m4v", ".avi", ".3gp") else "IMAGE"
+
+
+def search_body_for_same_item(name, created, size):
+    """Immich v3.2+ `/api/search/metadata` body (current `filter` form, valid against OpenAPI 3.4.2).
+    An older server ignores the filter, so same_item checks every answer itself."""
     when = datetime.fromisoformat(created.replace("Z", "+00:00"))
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
-    kind = "VIDEO" if os.path.splitext(name)[1].lower() in (".mov", ".mp4", ".m4v", ".avi", ".3gp") else "IMAGE"
     stamp = lambda d: d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     return {
         "filter": {
             "originalFileName": {"like": name},
-            "type": {"eq": kind},
+            "type": {"eq": kind_of(name)},
+            "fileSizeInBytes": {"eq": size},
             "takenAt": {"gte": stamp(when - SLACK), "lte": stamp(when + SLACK)},
             "trashedAt": {"eq": None},
             "visibility": {"eq": "timeline"},
             "isOffline": {"eq": False},
         },
         "size": 50,
+        "withExif": True,
         "orderBy": {"field": "localDateTime", "direction": "desc"},
     }
 
 
-def same_item(host, port, auth, name, created):
-    """The id of an item the NAS already holds as the same picture, or None. Raises LinkDown
-    when the link answers nothing and Unauthorized when Immich rejects the token (401/403)."""
-    if not valid_stamp(created):
+def ask_nas(host, port, auth, path, ask, deadline):
+    """Immich's JSON answer to a question, or None when it gave no usable one by `deadline`
+    (monotonic). Raises LinkDown when the link answers nothing and Unauthorized when Immich
+    rejects the token (401/403)."""
+    left = deadline - time.monotonic()
+    if left <= 0:
         return None
-    try:
-        when = datetime.fromisoformat(created.replace("Z", "+00:00"))
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=timezone.utc)
-        ask = search_body_for_same_item(name, created)
-    except (ValueError, OverflowError):
-        return None
-    conn = http.client.HTTPConnection(host, port, timeout=UPSTREAM_CONNECT_TIMEOUT)
+    conn = http.client.HTTPConnection(host, port, timeout=min(UPSTREAM_CONNECT_TIMEOUT, left))
     try:
         conn.connect()
     except OSError:
         conn.close()
         raise LinkDown()
     try:
-        deadline = time.monotonic() + UPSTREAM_REPLY_TIMEOUT
         conn.sock = _DeadlineSocket(conn.sock, deadline, UPSTREAM_REPLY_TIMEOUT)
         headers = dict(auth)
         headers.update({"Content-Type": "application/json", "Accept": "application/json"})
-        conn.request("POST", "/api/search/metadata", body=json.dumps(ask), headers=headers)
+        conn.request("POST", path, body=json.dumps(ask), headers=headers)
         resp = conn.getresponse()
         data = read_bounded(resp, MAX_SEARCH_REPLY_BYTES, deadline)
         if resp.status in (401, 403):
             raise Unauthorized(resp.status, data)
-        if resp.status != 200:
-            return None
-        parsed = json.loads(data)
-        assets = parsed.get("assets") if isinstance(parsed, dict) else None
-        items = assets.get("items") if isinstance(assets, dict) else None
-        if not isinstance(items, list):
-            return None
-    except Unauthorized:
-        raise
-    except (OSError, ValueError, TimeoutError, http.client.HTTPException):
+        return json.loads(data) if resp.status == 200 else None
+    except (OSError, ValueError, TimeoutError, RecursionError, http.client.HTTPException):
         return None
     finally:
         conn.close()
-    best = None
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        orig = item.get("originalFileName")
-        if (not isinstance(orig, str) or orig.lower() != name.lower()
-                or item.get("isTrashed") or item.get("isOffline")
-                or item.get("visibility", "timeline") != "timeline"):
-            continue
-        raw_at = item.get("fileCreatedAt")
-        raw_id = item.get("id")
-        if not isinstance(raw_at, str) or not isinstance(raw_id, str) or not SAFE_ID.match(raw_id):
-            continue
-        try:
-            at = datetime.fromisoformat(raw_at.replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if at.tzinfo is None:
-            at = at.replace(tzinfo=timezone.utc)
-        off = abs((at - when).total_seconds())
-        # The same moment (two seconds either way), or that moment read in another time zone:
-        # a whole number of quarter-hours off. Any other picture with this name is another one.
-        drift = off % 900
-        if off <= SLACK.total_seconds() and min(drift, 900 - drift) <= 2 and (best is None or off < best[1]):
-            best = (raw_id, off)
-    return best[0] if best else None
+
+
+def seconds_off(item, when):
+    """How far the item's moment is from `when`, or None when it is another moment."""
+    try:
+        at = datetime.fromisoformat(item["fileCreatedAt"].replace("Z", "+00:00"))
+    except (KeyError, AttributeError, ValueError):
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    off = abs((at - when).total_seconds())
+    # The same moment (two seconds either way), or that moment read in another time zone:
+    # a whole number of quarter-hours off. Any other picture with this name is another one.
+    drift = off % 900
+    return off if off <= SLACK.total_seconds() and min(drift, 900 - drift) <= 2 else None
+
+
+def is_same_file(item, name, size, live):
+    """Whether an item of the search is, by all the NAS says of it, a folder's copy of this file.
+    Whatever the answer leaves out counts against it."""
+    text = lambda key: item[key] if isinstance(item.get(key), str) else ""
+    exif = item.get("exifInfo")
+    return (text("originalFileName").lower() == name.lower() and item.get("type") == kind_of(name)
+            and isinstance(exif, dict) and type(exif.get("fileSizeInByte")) is int and exif["fileSizeInByte"] == size
+            # Only a folder's copy: Immich knows an uploaded one by its checksum, which is exact.
+            and text("libraryId") != ""
+            and item.get("isTrashed") is False and item.get("isOffline") is False
+            and item.get("visibility") == "timeline"
+            and (not live or text("livePhotoVideoId") != "")
+            and SAFE_ID.match(text("id")) and SHA1_BASE64.match(text("checksum")))
+
+
+def own_ids(host, port, auth, items, deadline):
+    """The ids of those items that belong to the caller. A search also answers with partners'
+    photos and the upload key may not ask who its user is, but Immich's checksum check looks only
+    among the caller's own assets and names the one it found (assetRepository.getByChecksums)."""
+    try:
+        answer = ask_nas(host, port, auth, "/api/assets/bulk-upload-check",
+                         {"assets": [{"id": i["id"], "checksum": i["checksum"]} for i in items]}, deadline)
+    except (Unauthorized, LinkDown):
+        # A server that keeps this from an upload key, or no answer in the time left: not known,
+        # so the file is sent, and the upload itself finds out about the key and the link.
+        return set()
+    results = answer.get("results") if isinstance(answer, dict) else None
+    return {r["id"] for r in (results if isinstance(results, list) else [])
+            if isinstance(r, dict) and isinstance(r.get("id"), str) and r.get("assetId") == r["id"]
+            and r.get("action") == "reject" and r.get("reason") == "duplicate" and r.get("isTrashed") is False}
+
+
+def same_item(host, port, auth, name, created, size, live=False):
+    """The id of the caller's own copy of this very file in a NAS folder, or None when there is
+    none or it cannot be told. The phone waits meanwhile, so both questions together get
+    UPSTREAM_REPLY_TIMEOUT. Raises LinkDown and Unauthorized as ask_nas does."""
+    if not valid_stamp(created) or not size:
+        return None
+    when = datetime.fromisoformat(created.replace("Z", "+00:00"))
+    deadline = time.monotonic() + UPSTREAM_REPLY_TIMEOUT
+    answer = ask_nas(host, port, auth, "/api/search/metadata", search_body_for_same_item(name, created, size), deadline)
+    assets = answer.get("assets") if isinstance(answer, dict) else None
+    items = assets.get("items") if isinstance(assets, dict) else None
+    found = []
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and is_same_file(item, name, size, live):
+            off = seconds_off(item, when)
+            if off is not None:
+                found.append((off, item["id"], item))
+    if not found:
+        return None
+    mine = own_ids(host, port, auth, [item for _, _, item in found], deadline)
+    return min(((off, i) for off, i, _ in found if i in mine), default=(0, None))[1]
 
 
 if __name__ == "__main__":
