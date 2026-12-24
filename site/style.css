@@ -69,6 +69,8 @@ details summary::-webkit-details-marker { display: none; }
 details summary::after { content: "+"; float: right; color: var(--soft); font-weight: 400; }
 details[open] summary::after { content: "–"; }
 details p { margin: 10px 0 0; }
+/* A link to one answer stops below the header, which stays on top. */
+details[id] { scroll-margin-top: 56px; }
 
 footer { border-top: 1px solid var(--line); margin-top: 40px; }
 footer div { max-width: 980px; margin: 0 auto; padding: 22px; font-size: 13px; color: var(--soft); display: flex; flex-wrap: wrap; gap: 8px 22px; }

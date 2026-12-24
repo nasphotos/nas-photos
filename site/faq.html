@@ -7,7 +7,7 @@
 <meta name="description" content="Answers about NAS Photos: what it needs, backup, freeing up space, privacy, and what to do when something does not work.">
 <link rel="icon" href="/img/icon-32.png">
 <link rel="apple-touch-icon" href="/img/icon-180.png">
-<link rel="stylesheet" href="/style.css?v=f8ee958f6f">
+<link rel="stylesheet" href="/style.css?v=d4ad7e49f2">
 </head>
 <body>
 <header class="bar"><nav>
@@ -25,10 +25,14 @@
 <p>An iPhone with iOS 27 or later, and a NAS or home server running <a href="https://immich.app">Immich</a> with an account on it. The NAS Photos companion on the NAS is optional but recommended: it lets the app reach your NAS from anywhere and is needed for background backup. See <a href="/setup">the set-up guide</a>.</p></details>
 <details><summary>Do I need an account with you?</summary>
 <p>No. You sign in to the Immich server on your NAS. We never see your email or password.</p></details>
+<details><summary>How do I sign in on a second device?</summary>
+<p>On the device that is signed in, tap the drive button at the top of Collections, then Sign In Another Device. It shows a square code. On the other device, open NAS Photos, tap Get Started, then Yes, I Have a Code, and scan it. The code works for a few minutes and ends when you close it. Show it only to devices of your own: whoever scans it can see, change and delete your photos. This needs the companion and Immich 3.2 or later. To sign a device out from afar, tap the drive button, then Other Devices.</p></details>
+<details><summary>Can someone else in my home use it too?</summary>
+<p>Yes, with an account of their own. Make one for them on Immich's web page, then on your iPhone tap the drive button at the top of Collections and choose Invite Someone. They scan the code when they set up NAS Photos and sign in with their own email and password. Everyone sees their own photos.</p></details>
 <details><summary>Is there a subscription?</summary>
 <p>No. NAS Photos costs $9.99 once (or the equivalent where you live), and that is all.</p></details>
 <details><summary>Can I try it without a NAS?</summary>
-<p>Yes. On the first screen, choose the sample library to look around with pictures that come with the app.</p></details>
+<p>Yes. On the first screen, choose the sample library to look around with photos that come with the app.</p></details>
 <details><summary>Does it work with Synology Photos, QNAP QuMagie or UGREEN's photo app?</summary>
 <p>Not directly. NAS Photos talks to Immich, which runs on those NAS devices alongside the maker's own apps. Immich can show a folder your other photo app already uses, without copying it.</p></details>
 
@@ -36,36 +40,59 @@
 <details><summary>How does background backup work?</summary>
 <p>iOS itself uploads new photos when it judges the moment right, usually on Wi-Fi and power, even when NAS Photos is closed. Each photo goes through our upload relay, which passes it straight to your NAS through the companion and keeps nothing. It needs iOS 27, a connect code, and access to all your photos.</p></details>
 <details><summary>What can the relay do with my photos?</summary>
-<p>Pass them on, and nothing else. It streams each file to your NAS as it arrives, without writing it anywhere. The app gives it a key of its own that your NAS made for this alone: it can add pictures and look up whether one is already there, but cannot download your photos or delete anything. Its code is <a href="https://github.com/nasphotos/nas-photos/tree/main/relay">public</a>.</p></details>
+<p>Pass them on, and nothing else. It streams each file to your NAS as it arrives, without writing it anywhere. The app gives it a key of its own that your NAS made for this alone: it can add photos and look up whether one is already there, but cannot download your photos or delete anything. Its code is <a href="https://github.com/nasphotos/nas-photos/tree/main/relay">public</a>.</p></details>
 <details><summary>My first backup is slow.</summary>
-<p>The first backup copies everything, which can be thousands of pictures. Keep the app open, the iPhone plugged in and on Wi-Fi. iOS shows its progress at the top of the screen if you switch to another app. Pictures stored only in iCloud are downloaded first, which takes longer.</p></details>
-<details><summary>Will it copy pictures my NAS already has?</summary>
-<p>Usually not. When a folder on your NAS already holds the same file, with the same name, date and size, your iPhone normally doesn't send it again. A copy that differs, such as one that was exported or edited, or one that belongs to someone else's account, may be sent, so you can see a picture twice. Two copies are better than losing one.</p></details>
-<details><summary>What happens to edited pictures?</summary>
+<p>The first backup copies everything, which can be thousands of photos. Keep the app open, the iPhone plugged in and on Wi-Fi. iOS shows its progress at the top of the screen if you switch to another app. Photos stored only in iCloud are downloaded first, which takes longer.</p></details>
+<details><summary>Will it copy photos my NAS already has?</summary>
+<p>Usually not. When a folder on your NAS already holds the same file, with the same name, date and size, your iPhone normally doesn't send it again. A copy that differs, such as one that was exported or edited, or one that belongs to someone else's account, may be sent, so you can see a photo twice. Two copies are better than losing one.</p></details>
+<details><summary>What happens to edited photos?</summary>
 <p>The edited version goes to your NAS along with the untouched original, so you never lose the original.</p></details>
+<details><summary>What happens to bursts?</summary>
+<p>Every shot of a burst goes to your NAS while NAS Photos is open. A burst is removed from your iPhone only when all of its shots are there.</p></details>
+<details><summary>A photo couldn't be backed up. What now?</summary>
+<p>Unable to Upload, under Utilities in Collections, lists each one with the reason and lets you try again. The page is there only when something couldn't be sent.</p></details>
+<details><summary>I deleted a photo from my NAS somewhere else. Will my iPhone send it again?</summary>
+<p>Not without asking. If a photo on your iPhone was backed up and is no longer on your NAS, the Backup page asks whether to back it up again or leave it on your iPhone only.</p></details>
 <details><summary>Does backup use cellular data?</summary>
 <p>Not unless you turn on Use Cellular Data under Backup (tap the drive button at the top of Collections).</p></details>
 
 <h2>Freeing up space and deleting</h2>
 <details><summary>Is Free Up Space safe?</summary>
-<p>It removes a picture from your iPhone only after asking your NAS whether it has it. Any it can't confirm stay on your iPhone, and it tells you why. iOS then asks you to confirm and keeps what was removed in its Recently Deleted for 30 days.</p></details>
+<p>It removes a photo from your iPhone only after asking your NAS whether it has it. Any it can't confirm stay on your iPhone, and it tells you why. iOS then asks you to confirm and keeps what was removed in its Recently Deleted for 30 days.</p></details>
 <details><summary>I use iCloud Photos. What happens?</summary>
-<p>Removing a picture from your iPhone removes it from iCloud Photos and your other Apple devices too, as it does in the Photos app. It stays on your NAS and in NAS Photos.</p></details>
+<p>Removing a photo from your iPhone removes it from iCloud Photos and your other Apple devices too, as it does in the Photos app. It stays on your NAS and in NAS Photos.</p></details>
 <details><summary>What do the Delete choices mean?</summary>
-<p>For a picture on both your iPhone and your NAS, you can delete it from both, from your NAS only, or remove it from your iPhone only. Deleting from your NAS puts it in Recently Deleted in the app, where you can recover it until your server empties it. A picture deleted from your NAS but kept on your iPhone is not backed up again unless you choose Back Up Again on the Backup page (the drive button, then Backup).</p></details>
-<details><summary>Can I get a picture back on my iPhone?</summary>
+<p>For a photo on both your iPhone and your NAS, you can delete it from both, from your NAS only, or remove it from your iPhone only. Deleting from your NAS puts it in Recently Deleted in the app, where you can recover it until your server empties it. A photo deleted from your NAS but kept on your iPhone is not backed up again unless you choose Back Up Again on the Backup page (the drive button, then Backup).</p></details>
+<details><summary>Can I get a photo back on my iPhone?</summary>
 <p>Yes. Open it in NAS Photos and choose Copy to iPhone in the ⋯ menu. It comes back with its date, place and favorite mark.</p></details>
 
 <h2>When something does not work</h2>
 <details><summary>The app can't reach my NAS.</summary>
 <p>Check that the NAS is on and your iPhone is online. If you signed in with a home address, you need to be on your home network, or connected to it through a VPN; a connect code works from anywhere. If you use a connect code, check that the companion container is running on the NAS.</p></details>
+<details id="update-immich"><summary>How do I update Immich?</summary>
+<p>NAS Photos works with Immich 3.2 and newer. If you have an older version 3, the newest one of version 3 is all you need, and your set-up file stays as it is: <code>:v3</code> in it means "the newest 3".</p>
+<ol>
+<li>In your NAS's Docker app, open the Immich project, have it download (pull) the newest images, and start it again. With commands, in the project's folder: <code>docker compose pull</code>, then <code>docker compose up -d</code>.</li>
+<li>Give it a few minutes. NAS Photos notices the new version by itself.</li>
+</ol>
+<p>If your file names one exact version, such as <code>:v3.1.0</code>, change it to <code>:v3</code> first, in both lines that have it. If it uses <code>IMMICH_VERSION</code>, change that instead.</p>
+<p><strong>Moving to a new major version</strong>, from 3 to 4, is a separate step you can take later, or not at all: NAS Photos works with both. From version 2 it is needed. There is no way back to an older version, so take your time:</p>
+<ol>
+<li>Back up Immich's database. In Immich's web page, open Administration from the menu under your picture, then Job Queues. Click Create job, choose Create Database Dump and click Create.</li>
+<li>Wait until it is finished: a new file with today's date, ending in <code>.sql.gz</code>, is in the folder <code>backups</code> inside Immich's library folder on your NAS. It holds what Immich knows about your photos, not the photos themselves.</li>
+<li>Read <a href="https://github.com/immich-app/immich/releases">Immich's notes</a> on the new version, for anything to change by hand.</li>
+<li>In the project's file, change the number at the end of the two lines with <code>immich-server</code> and <code>immich-machine-learning</code>, such as <code>:v3</code> to <code>:v4</code>. Go one number at a time, and leave the rest of the file, the password above all, as it is.</li>
+<li>Download the images and start the project again, as above. The first start can take longer.</li>
+</ol>
+<p>More in <a href="https://docs.immich.app/install/upgrading">Immich's own guide</a> and its page on <a href="https://docs.immich.app/administration/backup-and-restore">backups</a>.</p></details>
 <details><summary>Some squares stay grey.</summary>
-<p>Immich makes the small pictures some time after a photo arrives, so the newest ones can take a few minutes. The app asks again by itself.</p></details>
+<p>Immich makes the thumbnails some time after a photo arrives, so the newest ones can take a few minutes. The app asks again by itself.</p></details>
 <details><summary>Background backup is not running.</summary>
 <p>Tap the drive button at the top of Collections, then Backup: Backup must be on, the app needs access to all photos (Settings › Apps › NAS Photos › Photos › Full Access), and you must have signed in with a connect code. iOS decides when to run it; plugging the iPhone in on Wi-Fi helps.</p></details>
 <details><summary>How do I report a bug?</summary>
 <p><a href="https://github.com/nasphotos/nas-photos/issues/new/choose">Open an issue on GitHub</a>. Issues are public, so leave out your server's address, connect code, email and password. For anything private, write to <a href="mailto:support@nasphotos.app">support@nasphotos.app</a>.</p></details>
 </main>
+<script src="/faq.js?v=6198724bd8" defer></script>
 <footer><div>
 <span>NAS Photos is an independent app. It is not made by or affiliated with the Immich project or any NAS maker.</span>
 <a href="mailto:support@nasphotos.app">support@nasphotos.app</a>

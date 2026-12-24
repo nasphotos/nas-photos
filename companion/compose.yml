@@ -20,7 +20,8 @@ services:
       - |
         set -e
         cd /state
-        if [ ! -x dumbpipe ]; then
+        PIPE=dumbpipe-0.40.2
+        if [ ! -x "$$PIPE" ]; then
           case "$$(uname -m)" in
             x86_64) ARCH=x86_64; SUM=25823c4fb7d10430740a1b57111108c6950c2eb901874a7ebd894bda5894089d ;;
             aarch64|arm64) ARCH=aarch64; SUM=a83c683eabf81cae3238ee7bc77169ff1e7766a4019e1ae1b61b1d4d1c5335f8 ;;
@@ -28,16 +29,19 @@ services:
           esac
           wget -q -O dp.tgz "https://github.com/n0-computer/dumbpipe/releases/download/v0.40.2/dumbpipe-v0.40.2-linux-$$ARCH.tar.gz"
           echo "$$SUM  dp.tgz" | sha256sum -c -
-          tar xzf dp.tgz
+          # Put in place only once whole, so a NAS that stops half way starts again cleanly.
+          tar xzf dp.tgz -O ./dumbpipe > "$$PIPE.part"
+          chmod 755 "$$PIPE.part"
+          mv "$$PIPE.part" "$$PIPE"
           rm dp.tgz
         fi
         if [ ! -s secret ]; then
-          (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > secret)
+          (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > secret.part && mv secret.part secret)
         fi
         export IROH_SECRET="$$(cat secret)"
         # The connect code is also shown as a square code that NAS Photos' camera can scan.
         command -v qrencode >/dev/null 2>&1 || apk add -q --no-cache libqrencode-tools >/dev/null 2>&1 || true
-        ./dumbpipe listen-tcp --host "$$TARGET" 2>&1 | while IFS= read -r line; do
+        "./$$PIPE" listen-tcp --host "$$TARGET" 2>&1 | while IFS= read -r line; do
           echo "$$line"
           case "$$line" in
             *endpoint*)

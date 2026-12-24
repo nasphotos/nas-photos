@@ -8,7 +8,7 @@ nothing made public.
    Intel and AMD NAS models and on ARM ones (it picks the right build of dumbpipe for the NAS).
 2. Start it, then open the container's log. It shows your connect code twice: as a square code
    to scan with the app, and as the line that starts with `endpoint`, to copy.
-3. In the app: Get Started, then Yes, I Have a Connect Code, then scan the code or paste the
+3. In the app: Get Started, then Yes, I Have a Code, then scan the code or paste the
    line.
 
 The code identifies your NAS and leads to your Immich sign-in page, so keep it to yourself.
