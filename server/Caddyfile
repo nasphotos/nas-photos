@@ -29,8 +29,6 @@ __DOMAIN__, www.__DOMAIN__ {
 	}
 	handle {
 		root * /srv/site
-		# For a few minutes: lets the App Store Connect page load the iPad store pictures.
-		header /ipad-1.2/* Access-Control-Allow-Origin "https://appstoreconnect.apple.com"
 		try_files {path} {path}.html
 		file_server
 	}
