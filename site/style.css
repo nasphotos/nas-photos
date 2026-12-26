@@ -53,6 +53,10 @@ h3 { font-size: 19px; margin: 28px 0 6px; }
 @media (hover: none) { .paddle { display: none; } }
 @media (max-width: 600px) { .track img { width: 180px; border-radius: 18px; } .rail, .track:not(.live) { gap: 14px; } }
 
+/* The iPad's store pictures, two in a row. */
+.tablets { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin: 22px 0 26px; }
+.tablets img { display: block; width: 100%; height: auto; border-radius: 18px; }
+
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 18px; }
 .card { background: var(--card); border-radius: 18px; padding: 22px; }
 .card h3 { margin-top: 0; }
