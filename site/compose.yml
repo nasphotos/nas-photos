@@ -745,10 +745,9 @@ services:
           [ -n "$$tcr_cur" ] && [ "$$STATE_WRITABLE" -eq 1 ] || return 1
           tcr_prev="$$(read_ver /state/prev)"
           if [ -n "$$tcr_prev" ] && [ "$$tcr_prev" != "$$tcr_cur" ] && [ -x "/state/releases/v$$tcr_prev/worker.sh" ] && [ -x "/state/releases/v$$tcr_prev/dumbpipe" ]; then
-            tcr_has_prev=1
+            :
           elif [ -x /state/dumbpipe-0.40.2 ]; then
             tcr_prev=""
-            tcr_has_prev=1
           else
             return 1
           fi
