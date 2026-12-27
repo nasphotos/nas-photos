@@ -7,8 +7,8 @@
 #   scripts/publish-companion.sh build v1.0.0 0.40.2 KEY_PATH [OUT_DIR]
 #   scripts/publish-companion.sh publish v1.0.0 OUT_DIR
 #
-# Signing uses an OFFLINE passphrase-protected ed25519 key kept by Dante (never in git,
-# never on the server, never in GitHub Actions). A second offline spare key is baked into
+# Signing uses a passphrase-protected ed25519 key (never in git, never on the server,
+# never in GitHub Actions). A second spare key is baked into
 # companion/compose.yml from the start so a lost key never forces users to re-paste compose.yml.
 set -eu
 
