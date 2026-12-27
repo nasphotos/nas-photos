@@ -191,37 +191,57 @@ def main():
         passed, failed = passed + bool(ok), failed + (not ok)
         print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  ({detail})"))
 
-    def send(method="POST", path="/upload", body=b"", headers=None, chunked=False, port=18765):
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    def send(method="POST", path="/upload", body=b"", headers=None, chunked=False, port=18765, retry_busy=True):
         h = {"x-nas-ticket": TICKET, "x-immich-token": SECRET_TOKEN, "x-immich-auth": "key",
              "x-filename": "IMG_0002.HEIC", "x-created": "2025-06-02T08:00:00Z"}
         h.update(headers or {})
         h = {k: v for k, v in h.items() if v is not None}
-        if chunked:
-            conn.request(method, path, body=iter([body[:5], body[5:]]), headers=h, encode_chunked=True)
-        else:
-            conn.request(method, path, body=body, headers=h)
-        r = conn.getresponse()
-        out = (r.status, dict(r.getheaders()), r.read())
-        conn.close()
+        attempts = 40 if retry_busy else 1
+        out = (0, {}, b"")
+        for _ in range(attempts):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            if chunked:
+                conn.request(method, path, body=iter([body[:5], body[5:]]), headers=h, encode_chunked=True)
+            else:
+                conn.request(method, path, body=body, headers=h)
+            r = conn.getresponse()
+            rh = dict(r.getheaders())
+            out = (r.status, rh, r.read())
+            conn.close()
+            if not retry_busy:
+                return out
+            # Wait briefly if the previous test's connection/slot is still tearing down (LIMIT_PER_NAS=1, MAX_THREADS=4).
+            if r.status == 429 or (r.status == 503 and rh.get("x-relay-result") == "relay-busy"):
+                time.sleep(0.05)
+                continue
+            return out
         return out
 
-    def raw_request(payload, port=18765, timeout=5, shutdown_write=False):
-        c = socket.create_connection(("127.0.0.1", port), timeout=timeout)
-        c.settimeout(timeout)
-        c.sendall(payload)
-        if shutdown_write:
-            c.shutdown(socket.SHUT_WR)
+    def raw_request(payload, port=18765, timeout=5, shutdown_write=False, retry_busy=True):
+        attempts = 40 if retry_busy else 1
         reply = b""
-        try:
-            while b"\r\n\r\n" not in reply:
-                part = c.recv(4096)
-                if not part:
-                    break
-                reply += part
-        except OSError:
-            pass
-        c.close()
+        for _ in range(attempts):
+            c = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+            c.settimeout(timeout)
+            c.sendall(payload)
+            if shutdown_write:
+                c.shutdown(socket.SHUT_WR)
+            reply = b""
+            try:
+                while b"\r\n\r\n" not in reply:
+                    part = c.recv(4096)
+                    if not part:
+                        break
+                    reply += part
+            except OSError:
+                pass
+            c.close()
+            if not retry_busy:
+                return reply
+            if reply.startswith(b"HTTP/1.1 429") or (reply.startswith(b"HTTP/1.1 503") and b"relay-busy" in reply):
+                time.sleep(0.05)
+                continue
+            return reply
         return reply
 
     try:
@@ -472,18 +492,18 @@ def main():
 
         # [S10] Rate limits: 429 busy-nas (LIMIT_PER_NAS=1) and 429 busy-address (LIMIT_PER_ADDRESS=2).
         slow_gate.clear()
-        t1 = threading.Thread(target=lambda: send(body=b"s", headers={"x-immich-token": "hold-slot"}))
+        t1 = threading.Thread(target=lambda: send(body=b"s", headers={"x-immich-token": "hold-slot"}, retry_busy=False))
         t1.start()
         time.sleep(0.25)
-        s_nas, h_nas, _ = send(body=b"s", headers={"x-immich-token": SECRET_TOKEN})
+        s_nas, h_nas, _ = send(body=b"s", headers={"x-immich-token": SECRET_TOKEN}, retry_busy=False)
         check("429 busy-nas when LIMIT_PER_NAS exceeded",
               s_nas == 429 and h_nas.get("x-relay-result") == "busy-nas", (s_nas, h_nas))
         other_ticket = "endpoint" + "b" * 60
-        t2 = threading.Thread(target=lambda: send(body=b"s", headers={"x-nas-ticket": other_ticket, "x-immich-token": "hold-slot"}))
+        t2 = threading.Thread(target=lambda: send(body=b"s", headers={"x-nas-ticket": other_ticket, "x-immich-token": "hold-slot"}, retry_busy=False))
         t2.start()
         time.sleep(0.25)
         third_ticket = "endpoint" + "c" * 60
-        s_addr, h_addr, _ = send(body=b"s", headers={"x-nas-ticket": third_ticket})
+        s_addr, h_addr, _ = send(body=b"s", headers={"x-nas-ticket": third_ticket}, retry_busy=False)
         check("429 busy-address when LIMIT_PER_ADDRESS exceeded",
               s_addr == 429 and h_addr.get("x-relay-result") == "busy-address", (s_addr, h_addr))
         slow_gate.set()
