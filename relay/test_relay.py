@@ -170,8 +170,8 @@ def main():
     threading.Thread(target=immich.serve_forever, daemon=True).start()
     env = dict(os.environ, PORT="18765", TEST_TARGET=f"127.0.0.1:{immich.server_address[1]}",
                LIMIT_PER_ADDRESS="2", LIMIT_PER_NAS="1", MAX_THREADS="4", READ_TIMEOUT="2",
-               CHUNK_LINE_TIMEOUT="1", UPSTREAM_REPLY_TIMEOUT="1.2", REFUSE_TIMEOUT="0.5",
-               LIMIT_BYTES="65536")
+               HEADER_TIMEOUT="2", CHUNK_LINE_TIMEOUT="1", UPSTREAM_REPLY_TIMEOUT="1.2",
+               REFUSE_TIMEOUT="0.5", LIMIT_BYTES="65536")
     relay = subprocess.Popen([sys.executable, os.path.join(HERE, "relay.py")], env=env,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     with socket.socket() as dead:
@@ -530,16 +530,17 @@ def main():
         c.close()
 
         # Every thread held by a silent client: the next is told the relay is busy, then
-        # silent clients are let go after READ_TIMEOUT and service comes back.
+        # silent clients are let go after HEADER_TIMEOUT and a slot-taking request works again
+        # (unlike GET /health on loopback, which bypasses worker slots).
         idle = [raw(b"") for _ in range(4)]
         time.sleep(0.3)
         c = raw(b"POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
         reply = c.recv(4096)
         check("past the thread cap: 503 relay-busy", reply.startswith(b"HTTP/1.1 503") and b"relay-busy" in reply, reply[:80])
         c.close()
-        time.sleep(2.6)
-        s, _, _ = send(method="GET", path="/health")
-        check("silent clients are let go, service comes back", s == 200, s)
+        time.sleep(2.4)
+        s, _, _ = send(method="OPTIONS")
+        check("silent clients are let go, service comes back", s == 501, s)
         for c in idle:
             c.close()
 
@@ -550,18 +551,8 @@ def main():
               r.startswith(b"HTTP/1.1 400") and b"upload-broke-off" in r, r[:120])
 
         # A phone that stops sending silently past READ_TIMEOUT: 408 too-slow, relay carries on for others.
-        c = raw(base_hdr + b"x-filename: IMG_0009.HEIC\r\nContent-Length: 50000\r\n\r\n", b"y" * 1000)
-        c.settimeout(6)
-        reply = b""
-        try:
-            while b"\r\n\r\n" not in reply:
-                part = c.recv(4096)
-                if not part:
-                    break
-                reply += part
-        except OSError:
-            pass
-        c.close()
+        reply = raw_request(base_hdr + b"x-filename: IMG_0009.HEIC\r\nContent-Length: 50000\r\n\r\n" + b"y" * 1000,
+                            timeout=6)
         check("a phone that stops sending: 408 too-slow", reply.startswith(b"HTTP/1.1 408") and b"too-slow" in reply, reply[:120])
         s, _, _ = send(body=b"after the stall", headers={"x-filename": "IMG_0010.HEIC"})
         check("uploads after a stalled one go through", s == 201 and received[-1]["data"] == b"after the stall", s)
@@ -625,11 +616,8 @@ def main():
               s == 201 and h.get("Connection", "").lower() == "close", (s, h.get("Connection")))
 
         # [N1 R3] Token with control characters rejected with 400 and IPv6 redacted in stderr.
-        c = socket.create_connection(("127.0.0.1", 18765), timeout=5)
-        c.sendall(b"POST /upload HTTP/1.1\r\nHost: localhost\r\nx-nas-ticket: " + TICKET.encode() +
-                  b"\r\nx-immich-token: bad\x7ftoken\r\nContent-Length: 1\r\n\r\nx")
-        raw_ctrl = c.recv(4096)
-        c.close()
+        raw_ctrl = raw_request(b"POST /upload HTTP/1.1\r\nHost: localhost\r\nx-nas-ticket: " + TICKET.encode() +
+                               b"\r\nx-immich-token: bad\x7ftoken\r\nContent-Length: 1\r\n\r\nx")
         check("[N1 R3] control chars in x-immich-token rejected with 400 bad-sign-in",
               raw_ctrl.startswith(b"HTTP/1.1 400 ") and b"bad-sign-in" in raw_ctrl, raw_ctrl[:120])
         redacted_v6 = R.redact_stderr("dial failed peer 2001:db8::dead:beef port 443")
