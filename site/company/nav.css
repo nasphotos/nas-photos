@@ -1,0 +1,12 @@
+/* The company's strip on top of every page: the company, then its two apps. It is dark in both
+   modes, so that it doesn't read as part of an app's own light menu below it, and it scrolls
+   away while that menu stays. A page may set --site-width and --site-edge so that it lines up. */
+.site { background: #1d1d1f; background: light-dark(#1d1d1f, #303033); }
+.site nav { max-width: var(--site-width, 980px); margin: 0 auto; padding: 0 var(--site-edge, 22px); display: flex; gap: 22px; font: 12px/18px -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", sans-serif; }
+.site a { color: #b0b0b6; text-decoration: none; white-space: nowrap; padding: 8px 0; }
+.site a:first-child { margin-right: auto; }
+.site a:hover, .site [aria-current] { color: #fff; }
+.site [aria-current] { font-weight: 600; }
+.site a:focus-visible { outline: 3px solid #8ab6ff; outline-offset: -3px; border-radius: 6px; }
+@media (max-width: 480px) { .site nav { gap: 16px; padding: 0 var(--site-edge, 16px); } }
+@media (max-width: 374px) { .site nav { gap: 11px; padding: 0 12px; } }
