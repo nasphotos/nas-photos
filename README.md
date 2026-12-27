@@ -3,8 +3,8 @@
 # NAS Photos
 
 NAS Photos is an iPhone and iPad app for the photo library on your own NAS. It shows your device's
-photos and your NAS library in one timeline, and backs them up to your NAS automatically. It
-works with [Immich](https://immich.app), the photo server you run on your NAS.
+photos and your NAS library in one timeline, and backs up your device's photos to your NAS
+automatically. It works with [Immich](https://immich.app), the photo server you run on your NAS.
 
 - App Store: <https://apps.apple.com/app/id6842552764>
 - Website and set-up guide: <https://nasphotos.app>
