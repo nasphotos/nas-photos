@@ -41,8 +41,8 @@ services:
         SIGNERS="$${COMPANION_SIGNERS_FILE:-/tmp/companion-signers}"
         if [ -z "$${COMPANION_SIGNERS_FILE:-}" ]; then
           cat > "$$SIGNERS" <<'KEYS'
-        companion@nasphotos.app namespaces="nasphotos-companion" __COMPANION_PRIMARY_PUBKEY__
-        companion@nasphotos.app namespaces="nasphotos-companion" __COMPANION_SPARE_PUBKEY__
+        companion@nasphotos.app namespaces="nasphotos-companion" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDvOoNuniIhrLEU9aynn2w9LMnU2Onfowj+TIdyKylST companion-primary@nasphotos.app
+        companion@nasphotos.app namespaces="nasphotos-companion" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEL2tbrTb7vShA0U1SESEVBmJXOI9/V+CNsOCb4gV28f companion-spare@nasphotos.app
         KEYS
         fi
 
