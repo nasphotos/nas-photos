@@ -35,9 +35,33 @@ h3 { font-size: 19px; margin: 28px 0 6px; }
 
 /* Pictures of the menu and the panels. */
 .shot { display: block; width: 100%; height: auto; border-radius: 18px; margin: 18px 0 0; }
-.wide > .shot { margin: 44px 0 8px; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 20px; margin: 22px 0 26px; }
-.pair .shot { margin: 0; }
+/* The page for a Mac or for Windows. Without :has, both show. */
+main:has(#mac:checked) .on-windows, main:has(#windows:checked) .on-mac { display: none; }
+fieldset { display: flex; width: max-content; margin: 26px auto; padding: 3px; border: 0; border-radius: 980px; background: var(--card); }
+legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+fieldset label { position: relative; cursor: pointer; }
+fieldset input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+fieldset span { display: block; min-width: 116px; padding: 9px 22px; border-radius: 980px; font-size: 16px; font-weight: 600; text-align: center; color: var(--soft); }
+fieldset input:checked + span { background: var(--ink); color: Canvas; }
+fieldset input:focus-visible + span { outline: 3px solid var(--tint); outline-offset: 3px; }
+
+.look { margin-top: 44px; }
+.look figure { display: flex; flex-direction: column; margin: 0 0 20px; padding: clamp(16px, 3vw, 28px); border-radius: 18px; background: var(--card); }
+.look .pair { margin: 0; gap: 0 20px; }
+.look picture { margin: auto 0; }
+.look figure img { display: block; max-width: 100%; height: auto; margin: auto; border-radius: 8px; }
+.look figcaption { margin-top: 14px; font-size: 16px; color: var(--soft); text-align: center; }
+/* The pictures from a Mac have the window's own round corners. */
+.look.on-mac figure img { border-radius: 0; }
+/* On a phone, the part of the picture that matters, large enough to read. */
+@media (max-width: 600px) {
+  .look figure img, .look.on-mac figure img { width: 100%; aspect-ratio: 5 / 6; object-fit: cover; object-position: 97% 50%; border-radius: 8px; }
+  .look.on-mac figure img { object-position: 100% 50%; }
+  .look.on-mac .trim img, .look.on-mac .split img { aspect-ratio: 1; }
+  .look.on-mac .convert img { object-position: 70% 50%; }
+  .look.on-windows .convert img { object-position: 80% 50%; }
+}
 .soon { font-weight: 600; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 18px; }

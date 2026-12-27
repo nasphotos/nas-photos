@@ -7,7 +7,7 @@
 <meta name="description" content="A Mac app that converts videos, sounds, images, documents, 3D models and archives from Finder’s right-click menu. Everything happens on your Mac.">
 <link rel="icon" href="/right-click-convert/img/icon-32.png">
 <link rel="apple-touch-icon" href="/right-click-convert/img/icon-180.png">
-<link rel="stylesheet" href="/right-click-convert/style.css?v=128175c4b1">
+<link rel="stylesheet" href="/right-click-convert/style.css?v=c6f652d861">
 <link rel="stylesheet" href="/nav.css?v=aaa307f58f">
 </head>
 <body>
@@ -25,12 +25,42 @@
 <main class="wide">
 <section class="hero">
 <img class="icon plain" src="/right-click-convert/img/icon-256.png" alt="Right Click Convert icon">
+<fieldset><legend>Your computer</legend>
+<label><input type="radio" name="system" id="mac" autocomplete="off" checked><span>Mac</span></label>
+<label><input type="radio" name="system" id="windows" autocomplete="off"><span>Windows</span></label>
+</fieldset>
+<script src="/right-click-convert/system.js?v=7be4297ab3"></script>
+<div class="on-mac">
 <h1>Change a file’s format right in Finder.</h1>
 <p class="lead">Right-click it, choose Convert and pick a format. The app works from the menu, and your files never leave your Mac.</p>
 <p><span class="soon">Coming to the Mac App Store</span> <a class="button quiet" href="/right-click-convert/setup">How to set it up ›</a></p>
 <p class="small">For a Mac with Apple silicon and macOS 14 or later. One-time purchase, no subscription, no account.</p>
+</div>
+<div class="on-windows">
+<h1>Change a file’s format right in File Explorer.</h1>
+<p class="lead">Right-click it, choose Convert and pick a format. The app works from the menu, and your files never leave your PC.</p>
+<p><span class="soon">In preparation for Windows 11</span> <a class="button quiet" href="/right-click-convert/help#windows">How it works on Windows ›</a></p>
+<p class="small">You can’t buy it yet. The pictures show it as it is now.</p>
+</div>
 </section>
-<img class="shot" src="/right-click-convert/img/word.webp" alt="The Convert menu in Finder for a Word file, offering PDF and Plain Text" width="1440" height="900">
+<section class="look on-mac">
+<figure class="convert"><picture><source srcset="/right-click-convert/img/mac/convert-dark.webp" media="(prefers-color-scheme: dark)"><img src="/right-click-convert/img/mac/convert-light.webp" alt="Finder with a video right-clicked: Convert is open with its formats and tools, and next to it Audio with the formats to extract, Remove, Detach and Level" width="1287" height="872"></picture><figcaption>Pick a format, or take the sound out of a video</figcaption></figure>
+<figure class="merge"><picture><source srcset="/right-click-convert/img/mac/merge-dark.webp" media="(prefers-color-scheme: dark)"><img src="/right-click-convert/img/mac/merge-light.webp" alt="The Merge window over Finder, where five videos are selected, listing them in the order they will be joined" width="1287" height="872" loading="lazy"></picture><figcaption>Merge several files, in the order you want</figcaption></figure>
+<div class="pair">
+<figure class="trim"><picture><source srcset="/right-click-convert/img/mac/trim-dark.webp" media="(prefers-color-scheme: dark)"><img src="/right-click-convert/img/mac/trim-light.webp" alt="The Trim window over Finder: a video with a yellow handle at each end of the part to keep" width="1287" height="872" loading="lazy"></picture><figcaption>Trim to the part you want</figcaption></figure>
+<figure class="split"><picture><source srcset="/right-click-convert/img/mac/split-dark.webp" media="(prefers-color-scheme: dark)"><img src="/right-click-convert/img/mac/split-light.webp" alt="The Split window over Finder: a video with three cuts and a number on each of the four parts" width="1287" height="872" loading="lazy"></picture><figcaption>Split it where you want</figcaption></figure>
+</div>
+</section>
+<section class="look on-windows">
+<figure class="convert"><picture><source srcset="/right-click-convert/img/windows/convert-dark.webp" media="(prefers-color-scheme: dark)"><img src="/right-click-convert/img/windows/convert-light.webp" alt="File Explorer with a video right-clicked: Convert is open with its formats and tools, and next to it Audio with Remove, Detach, Level and the formats to extract" width="1287" height="872" loading="lazy"></picture><figcaption>Pick a format, or take the sound out of a video</figcaption></figure>
+<figure class="merge"><picture><source srcset="/right-click-convert/img/windows/merge-dark.webp" media="(prefers-color-scheme: dark)"><img src="/right-click-convert/img/windows/merge-light.webp" alt="The Merge window over File Explorer, where five videos are selected, listing them in the order they will be joined" width="1287" height="872" loading="lazy"></picture><figcaption>Merge several files, in the order you want</figcaption></figure>
+<div class="pair">
+<figure class="trim"><picture><source srcset="/right-click-convert/img/windows/trim-dark.webp" media="(prefers-color-scheme: dark)"><img src="/right-click-convert/img/windows/trim-light.webp" alt="The Trim window over File Explorer: a video with a yellow handle at each end of the part to keep" width="1287" height="872" loading="lazy"></picture><figcaption>Trim to the part you want</figcaption></figure>
+<figure class="split"><picture><source srcset="/right-click-convert/img/windows/split-dark.webp" media="(prefers-color-scheme: dark)"><img src="/right-click-convert/img/windows/split-light.webp" alt="The Split window over File Explorer: a video with three cuts and a number on each of the four parts" width="1287" height="872" loading="lazy"></picture><figcaption>Split it where you want</figcaption></figure>
+</div>
+<p>Hold <b>Alt</b> before you right-click to replace the original. The menu also combines photos into one PDF, video or GIF, and makes ringtones.</p>
+<p>The rest of this page is about the Mac app. <a href="/right-click-convert/help#windows">What the Windows version does ›</a></p>
+</section>
 
 <h2>What it converts</h2>
 <div class="grid">
@@ -47,13 +77,8 @@
 
 <h2>More than converting</h2>
 <p>All of this is in the same Convert menu. So is Combine, which turns several photos into one PDF, video or GIF.</p>
-<div class="pair">
-<img class="shot" src="/right-click-convert/img/trim.webp" alt="The Trim panel: a video with a yellow handle at each end of the strip below it" width="1440" height="900" loading="lazy">
-<img class="shot" src="/right-click-convert/img/split.webp" alt="The Split panel: a video with three cuts and a number on each of the four parts" width="1440" height="900" loading="lazy">
-<img class="shot" src="/right-click-convert/img/merge.webp" alt="The Merge panel: a list of video clips to put in order" width="1440" height="900" loading="lazy">
-<img class="shot" src="/right-click-convert/img/ringtone.webp" alt="The Ringtone panel with a waveform and a yellow frame around 30 seconds of it" width="1440" height="900" loading="lazy">
-</div>
 <div class="grid">
+<div class="card"><h3>Ringtone</h3><p>Up to 30 seconds of a song, ready for an iPhone.</p></div>
 <div class="card"><h3>Shrink</h3><p>A smaller copy of an image, video, sound file or PDF.</p></div>
 <div class="card"><h3>Remove Metadata</h3><p>A copy of a photo or video without the hidden information, such as where it was taken and with which camera.</p></div>
 <div class="card"><h3>Extract Frames</h3><p>Every frame of a video or a moving GIF as a picture.</p></div>
