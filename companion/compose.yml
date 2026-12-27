@@ -7,7 +7,7 @@ name: nasphotos-connect
 services:
   connect:
     container_name: nasphotos-connect
-    image: alpine:3.21
+    image: alpine:3.24
     network_mode: host
     restart: always
     cap_drop:
@@ -39,6 +39,7 @@ services:
         RETRY_COOLDOWN="$${COMPANION_RETRY_COOLDOWN:-3600}"
         CRASH_LIMIT="$${COMPANION_CRASH_LIMIT:-3}"
         CRASH_WINDOW="$${COMPANION_CRASH_WINDOW:-300}"
+        BOOT_RETRY_MAX="$${COMPANION_BOOT_RETRY_MAX:-300}"
         TARGET="$${TARGET:-127.0.0.1:2283}"
         AUTO_UPDATE="$${AUTO_UPDATE:-on}"
 
@@ -697,8 +698,9 @@ services:
           fi
           if [ -z "$$WORK_PID" ] && [ "$$STOP" -eq 0 ]; then
             echo "Waiting for internet or a working companion release..."
+            boot_wait=5
             while [ "$$STOP" -eq 0 ]; do
-              sleep_interruptible 5
+              sleep_interruptible "$$boot_wait"
               [ "$$STOP" -ne 0 ] && break
               if first_ver="$$(fetch_verified)"; then
                 if apply_update "$$first_ver" && start_current; then
@@ -706,6 +708,8 @@ services:
                   break
                 fi
               fi
+              boot_wait=$$((boot_wait * 2))
+              [ "$$boot_wait" -gt "$$BOOT_RETRY_MAX" ] && boot_wait="$$BOOT_RETRY_MAX"
             done
           fi
         elif [ -z "$$(read_ver /state/current)" ] && [ "$$STATE_WRITABLE" -eq 1 ]; then

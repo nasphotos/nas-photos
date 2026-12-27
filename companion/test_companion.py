@@ -214,8 +214,8 @@ class ImmichMock:
 
 def ensure_test_image(arch):
     plat = DOCKER_PLATFORM[arch]
-    run("docker", "pull", "--platform", plat, "alpine:3.21")
-    return "alpine:3.21"
+    run("docker", "pull", "--platform", plat, "alpine:3.24")
+    return "alpine:3.24"
 
 
 def wait_for(fn, timeout=25, step=0.25):
@@ -552,18 +552,23 @@ def run_suite_for_arch(arch, dp_bins):
               container_logs(cname))
         stop_companion(cname)
 
-        # 16. No internet at very first start -> waits without crashing, installs once internet returns
+        # 16. No internet at very first start -> backs off (5s -> 10s -> 20s -> ... -> 300s) without hammering GitHub, installs once internet returns
         state_ni = os.path.join(work, "s_no_net")
         os.makedirs(state_ni)
         srv.down = True
         start_companion(image, arch, cname, state_ni, starter_path, signers_path, base_url, target)
         ok_wait = wait_for(lambda: "Waiting for internet" in container_logs(cname), timeout=15)
+        with srv.lock:
+            srv.requests.clear()
+        time.sleep(16)
+        with srv.lock:
+            hits_while_offline = sum(1 for p in srv.requests if "channel.txt" in p)
         srv.down = False
         publish_release(srv, work, "1.0.0", worker_bytes, dp_bytes, k_prim)
-        ok_boot = wait_for(lambda: read_file(os.path.join(state_ni, "version")) == "1.0.0" and endpoint_from_logs(cname), timeout=25)
-        check(f"[{arch}] offline at very first start recovers automatically when internet returns",
-              bool(ok_wait) and bool(ok_boot),
-              container_logs(cname))
+        ok_boot = wait_for(lambda: read_file(os.path.join(state_ni, "version")) == "1.0.0" and endpoint_from_logs(cname), timeout=45)
+        check(f"[{arch}] offline at very first start backs off and recovers automatically when internet returns",
+              bool(ok_wait) and bool(ok_boot) and 1 <= hits_while_offline <= 2,
+              f"hits_16s={hits_while_offline} " + container_logs(cname))
         stop_companion(cname)
 
         # 17. Legacy migration (existing ./state/secret + ./state/dumbpipe-0.40.2) preserves exact connect code!
@@ -625,13 +630,13 @@ def run_suite_for_arch(arch, dp_bins):
               container_logs(cname))
         stop_companion(cname)
 
-        # 19. Stock alpine:3.21 runtime apk add under cap_drop=ALL + cap_add=DAC_OVERRIDE + no-new-privileges boots v1.0.0!
+        # 19. Stock alpine:3.24 runtime apk add under cap_drop=ALL + cap_add=DAC_OVERRIDE + no-new-privileges boots v1.0.0!
         state_stock = os.path.join(work, "s_stock")
         os.makedirs(state_stock)
         publish_release(srv, work, "1.0.0", worker_bytes, dp_bytes, k_prim)
-        start_companion("alpine:3.21", arch, cname, state_stock, starter_path, signers_path, base_url, target)
+        start_companion("alpine:3.24", arch, cname, state_stock, starter_path, signers_path, base_url, target)
         ep_stock = wait_for(lambda: endpoint_from_logs(cname), timeout=45)
-        check(f"[{arch}] stock alpine:3.21 runtime apk add under cap_drop=ALL+DAC_OVERRIDE installs & boots v1.0.0",
+        check(f"[{arch}] stock alpine:3.24 runtime apk add under cap_drop=ALL+DAC_OVERRIDE installs & boots v1.0.0",
               bool(ep_stock) and read_file(os.path.join(state_stock, "version")) == "1.0.0",
               container_logs(cname))
         # C7: verify IROH_SECRET is NOT exported in starter (/proc/1/environ) or worker.sh env, only dumbpipe.
