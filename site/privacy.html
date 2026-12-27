@@ -62,10 +62,10 @@ the relay and on the way from it; on the relay it exists only in memory while it
 never written to disk, looked at or kept. Your server's connect code and an upload key travel
 with each upload so the relay knows where to send it and your server can accept it; neither is
 stored. The upload key is made by your server when you turn Backup on: it can add photos and
-read photo details (such as file names, dates, locations and captions, including for hidden
-photos, though not Immich's Locked Folder) to check whether a photo is already there. It cannot
-view thumbnails, download photo or video files, share or delete anything, and signing out removes
-it. If your server refuses to make such a key, background upload stays off
+read photo details (such as file names, dates, locations, captions, and the account owner's name
+and email address, including for hidden photos, though not Immich's Locked Folder) to check
+whether a photo is already there. It cannot view thumbnails, download photo or video files, share
+or delete anything, and signing out removes it. If your server refuses to make such a key, background upload stays off
 and your app sign-in is never sent to the relay. The relay keeps a short technical log of when uploads pass, which names
 your server only by a code that cannot be turned back into its address, and never file names. The relay's code is public at
 <a href="https://github.com/nasphotos/nas-photos/tree/main/relay">github.com/nasphotos/nas-photos</a>.</p>
