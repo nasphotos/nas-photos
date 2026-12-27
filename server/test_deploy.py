@@ -23,13 +23,14 @@ def run(*a, cwd=None, env=None, check_rc=True):
     return r
 
 class API:
-    releases = []      # tag names, in the order GitHub would list them (newest created first)
+    releases = []      # tag names that have a published GitHub Release
     runs = {}          # sha -> "success" | "failure" | "in_progress"
     down = False
     event = {}         # sha -> event that ran the checks (default push)
     branch = {}        # sha -> head_branch of that run (the tag name for a tag push)
     suffix = False     # give the checks run's path GitHub's documented "@ref" suffix
     noise = 60         # scheduled watch runs on the same commit, listed before the checks run
+    hits = 0           # total HTTP requests received (idle polls must hit 0)
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -38,8 +39,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Length", str(len(body)))
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
+        API.hits += 1
         if API.down:
             return self.reply({"message": "rate limited"}, 403)
+        if self.path.startswith("/releases/tags/"):
+            want = self.path[len("/releases/tags/"):].split("?", 1)[0]
+            if want in API.releases:
+                return self.reply({"tag_name": want, "draft": False, "prerelease": False})
+            return self.reply({"message": "Not Found"}, 404)
         if self.path.startswith("/releases"):
             return self.reply([{"tag_name": t, "draft": False, "prerelease": False} for t in API.releases])
         if self.path.startswith("/actions/"):
@@ -238,6 +245,18 @@ def main():
         try: ok = status()["result"] in ("failed", "ok")
         except Exception as e: ok = False
         check("deploy.json stays valid JSON", ok)
+
+        # Idle poll with 60 companion-* tags + companion-channel makes ZERO GitHub API calls and ignores them.
+        for i in range(60):
+            run(*g, "tag", f"companion-v1.0.{i}", cwd=repo)
+        run(*g, "tag", "companion-channel", cwd=repo)
+        # First roll back to v1.2.0 baseline -> already on v1.0.1 with hold v1.0.8, deploy v1.2.1 with 60 companion tags present!
+        hits_before = API.hits
+        r = deploy()
+        check("idle poll with 60 companion tags makes zero API calls", r.returncode == 0 and API.hits == hits_before, (API.hits - hits_before, out(r)))
+        c14 = commit(); tag("v1.2.1"); API.runs[c14] = "success"; API.releases = ["v1.2.1"] + API.releases
+        r = deploy()
+        check("60 companion tags do not crowd out website v1.2.1 release", r.returncode == 0 and st("deployed") == "v1.2.1", out(r))
     finally:
         srv.shutdown(); shutil.rmtree(t, ignore_errors=True)
     print(f"{passed} of {passed + failed} passed")

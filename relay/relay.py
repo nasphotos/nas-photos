@@ -53,7 +53,7 @@ and closed after IDLE_SECONDS, or at once when a connection through them fails. 
 TEST_TARGET=host:port sends every ticket there instead.
 Python standard library plus the dumbpipe binary.
 """
-import collections, hashlib, http.client, io, ipaddress, json, os, re, signal, socket, subprocess, tempfile, threading, time, urllib.parse, uuid
+import collections, hashlib, http.client, io, ipaddress, json, os, re, selectors, signal, socket, subprocess, threading, time, urllib.parse, uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -65,6 +65,9 @@ LIMIT_PER_ADDRESS = int(os.environ.get("LIMIT_PER_ADDRESS", "8"))
 LIMIT_PER_NAS = int(os.environ.get("LIMIT_PER_NAS", "6"))
 MAX_PIPES = int(os.environ.get("MAX_PIPES", "120"))
 MAX_DEAD = int(os.environ.get("MAX_DEAD", "10000"))
+MAX_STARTED = int(os.environ.get("MAX_STARTED", "10000"))
+MAX_STDERR_BYTES = 4096
+PIPE_START_TIMEOUT = float(os.environ.get("PIPE_START_TIMEOUT", "10.0"))
 IDLE_SECONDS = int(os.environ.get("IDLE_SECONDS", "600"))
 NEW_PIPES_PER_MINUTE = int(os.environ.get("NEW_PIPES_PER_MINUTE", "10"))
 MAX_THREADS = int(os.environ.get("MAX_THREADS", "200"))
@@ -260,11 +263,123 @@ class Gate:
                 self.now[key] = count - 1
 
 
+class _StderrDrain:
+    """Single shared background reader draining dumbpipe stderr pipes into bounded ring buffers
+    in memory so a noisy dumbpipe can neither block on a full pipe buffer nor exhaust /tmp disk."""
+    def __init__(self):
+        self._sel = selectors.DefaultSelector()
+        self._lock = threading.Lock()
+        self._bufs = {}  # fd -> (fileobj, bytearray)
+        self._r, self._w = os.pipe()
+        os.set_blocking(self._r, False)
+        os.set_blocking(self._w, False)
+        self._sel.register(self._r, selectors.EVENT_READ, None)
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _wake(self):
+        try:
+            os.write(self._w, b"x")
+        except OSError:
+            pass
+
+    def add(self, stream):
+        buf = bytearray()
+        if stream is None:
+            return buf
+        fd = stream.fileno()
+        os.set_blocking(fd, False)
+        with self._lock:
+            self._bufs[fd] = (stream, buf)
+            try:
+                self._sel.register(fd, selectors.EVENT_READ, fd)
+            except (KeyError, ValueError, OSError):
+                pass
+        self._wake()
+        return buf
+
+    def remove(self, stream):
+        if stream is None:
+            return
+        try:
+            fd = stream.fileno()
+        except (ValueError, OSError):
+            fd = None
+        with self._lock:
+            if fd is not None:
+                try:
+                    self._sel.unregister(fd)
+                except (KeyError, ValueError, OSError):
+                    pass
+                entry = self._bufs.pop(fd, None)
+                if entry is not None:
+                    # Final non-blocking drain before closing so trailing error lines are kept.
+                    _, buf = entry
+                    while True:
+                        try:
+                            chunk = os.read(fd, 4096)
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        if len(buf) > MAX_STDERR_BYTES:
+                            del buf[:-MAX_STDERR_BYTES]
+            try:
+                stream.close()
+            except OSError:
+                pass
+        self._wake()
+
+    def _run(self):
+        while True:
+            try:
+                events = self._sel.select(timeout=1.0)
+            except (OSError, ValueError):
+                continue
+            for key, _ in events:
+                if key.fileobj == self._r:
+                    try:
+                        os.read(self._r, 256)
+                    except OSError:
+                        pass
+                    continue
+                fd = key.data
+                with self._lock:
+                    entry = self._bufs.get(fd)
+                    if entry is None:
+                        try:
+                            self._sel.unregister(fd)
+                        except (KeyError, ValueError, OSError):
+                            pass
+                        continue
+                    stream, buf = entry
+                    try:
+                        chunk = os.read(fd, 4096)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        try:
+                            self._sel.unregister(fd)
+                        except (KeyError, ValueError, OSError):
+                            pass
+                        self._bufs.pop(fd, None)
+                        continue
+                    buf.extend(chunk)
+                    if len(buf) > MAX_STDERR_BYTES:
+                        del buf[:-MAX_STDERR_BYTES]
+
+
+_STDERR_DRAIN = _StderrDrain()
+
+
 class Pipe:
     """One dumbpipe process dialling one NAS, offered on a local port."""
-    def __init__(self, port, proc, said):
-        self.port, self.proc, self.said = port, proc, said
-        self.used, self.users = time.time(), 0
+    def __init__(self, port, proc, stderr_buf):
+        self.port, self.proc, self.stderr_buf = port, proc, stderr_buf
+        self.used, self.users = time.monotonic(), 0
         self.ready = threading.Event()   # set once the local port answers
         self.failed = False              # set if it never did
         self.stop_lock = threading.Lock()
@@ -282,13 +397,26 @@ class Pipes:
     which a connection fails is closed at once, so the next upload starts a fresh one."""
     def __init__(self):
         self.open, self.lock = {}, threading.Lock()  # ticket_key -> Pipe
-        self.dead = {}  # ticket_key -> until when it is refused at once
-        self.started = collections.defaultdict(collections.deque)  # address -> start times
+        self.ports = set()  # currently reserved loopback ports (released only after process exit)
+        self.dead = {}  # ticket_key -> monotonic deadline until when it is refused at once
+        self.started = {}  # address -> deque of monotonic start times (bounded by MAX_STARTED)
         self._stop_sweep = threading.Event()
         threading.Thread(target=self.sweep, daemon=True).start()
 
     def _key(self, ticket_or_key):
         return ticket_or_key if isinstance(ticket_or_key, bytes) else ticket_key(ticket_or_key)
+
+    def _reserve_port_locked(self):
+        for _ in range(32):
+            port = free_port()
+            if port not in self.ports:
+                self.ports.add(port)
+                return port
+        raise ConnectionError("no free loopback port for link program")
+
+    def _release_port(self, port):
+        with self.lock:
+            self.ports.discard(port)
 
     def take(self, ticket, who=""):
         if TEST_TARGET:
@@ -300,7 +428,8 @@ class Pipes:
         stale = None
         try:
             with self.lock:
-                if self.dead.get(key, 0) > time.time():
+                now = time.monotonic()
+                if self.dead.get(key, 0) > now:
                     raise ConnectionError("link to the NAS did not start (lately)")
                 pipe = self.open.get(key)
                 if pipe and not pipe.alive():
@@ -313,7 +442,7 @@ class Pipes:
                     self._record_new(who)
                     mine = True
                 pipe.users += 1
-                pipe.used = time.time()
+                pipe.used = now
         finally:
             if stale is not None:
                 self._stop(stale)
@@ -322,32 +451,52 @@ class Pipes:
         if mine:
             self._wait_until_up(pipe)
         else:
-            pipe.ready.wait(timeout=12)
+            pipe.ready.wait(timeout=PIPE_START_TIMEOUT + 2.0)
         if pipe.ready.is_set() and pipe.alive():
             return "127.0.0.1", pipe.port, pipe
+        failed_to_start = pipe.failed or not pipe.ready.is_set()
         self.give_back(pipe)
         said = self.close(key, pipe)
-        with self.lock:
-            now = time.time()
-            if len(self.dead) >= MAX_DEAD:
-                expired = [k for k, until in self.dead.items() if until <= now]
-                for k in expired:
-                    del self.dead[k]
-                while len(self.dead) >= MAX_DEAD:
-                    oldest = min(self.dead.items(), key=lambda kv: kv[1])[0]
-                    del self.dead[oldest]
-            self.dead[key] = now + DEAD_SECONDS
+        if failed_to_start:
+            with self.lock:
+                now = time.monotonic()
+                if len(self.dead) >= MAX_DEAD:
+                    expired = [k for k, until in self.dead.items() if until <= now]
+                    for k in expired:
+                        del self.dead[k]
+                    while len(self.dead) >= MAX_DEAD:
+                        oldest = min(self.dead.items(), key=lambda kv: kv[1])[0]
+                        del self.dead[oldest]
+                self.dead[key] = now + DEAD_SECONDS
         raise ConnectionError("link to the NAS did not start" + (f": {said}" if said else ""))
 
     def _check_new(self, who):
-        now, times = time.time(), self.started[who]
+        now = time.monotonic()
+        times = self.started.get(who)
+        if times is None:
+            return
         while times and now - times[0] > 60:
             times.popleft()
+        if not times:
+            self.started.pop(who, None)
+            return
         if len(times) >= NEW_PIPES_PER_MINUTE:
             raise OverflowError("too many new NAS links from one address")
 
     def _record_new(self, who):
-        self.started[who].append(time.time())
+        now = time.monotonic()
+        times = self.started.get(who)
+        if times is None:
+            if len(self.started) >= MAX_STARTED:
+                expired = [w for w, q in self.started.items() if not q or now - q[-1] > 60]
+                for w in expired:
+                    del self.started[w]
+                while len(self.started) >= MAX_STARTED:
+                    oldest = min(self.started.items(), key=lambda kv: kv[1][-1] if kv[1] else 0)[0]
+                    del self.started[oldest]
+            times = collections.deque()
+            self.started[who] = times
+        times.append(now)
 
     def _evict_one_locked(self):
         if len(self.open) < MAX_PIPES:
@@ -359,32 +508,35 @@ class Pipes:
         return self._drop(oldest)
 
     def _start(self, ticket, key):
-        port = free_port()
-        # What the link program says goes to a nameless file (a pipe nobody reads would fill
-        # and stop it); only its last line is ever looked at, when the link fails.
-        said = tempfile.TemporaryFile()
+        port = self._reserve_port_locked()
         try:
             proc = subprocess.Popen([DUMBPIPE, "connect-tcp", "--addr", f"127.0.0.1:{port}", ticket],
-                                    stdout=subprocess.DEVNULL, stderr=said)
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         except OSError as e:
-            said.close()
+            self.ports.discard(port)
             # The link program is missing or may not be run: this server's fault, said so.
             raise ConnectionError(f"link program did not run ({type(e).__name__})")
-        pipe = Pipe(port, proc, said)
+        stderr_buf = _STDERR_DRAIN.add(proc.stderr)
+        pipe = Pipe(port, proc, stderr_buf)
         self.open[key] = pipe
         return pipe
 
     def _wait_until_up(self, pipe):
         # dumbpipe listens at once and dials the NAS on the first connection.
-        for _ in range(100):
+        deadline = time.monotonic() + PIPE_START_TIMEOUT
+        while time.monotonic() < deadline:
             if pipe.proc.poll() is not None:
                 break
             try:
-                socket.create_connection(("127.0.0.1", pipe.port), timeout=0.2).close()
-                pipe.ready.set()
-                return
+                remaining = max(0.05, min(0.2, deadline - time.monotonic()))
+                socket.create_connection(("127.0.0.1", pipe.port), timeout=remaining).close()
+                # Re-verify our own process is still alive (guards against external port collision).
+                if pipe.proc.poll() is None:
+                    pipe.ready.set()
+                    return
+                break
             except OSError:
-                time.sleep(0.1)
+                time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
         pipe.failed = True
         pipe.ready.set()  # wakes those waiting; they see it failed
 
@@ -392,7 +544,7 @@ class Pipes:
         if pipe is None:
             return
         with self.lock:
-            pipe.used = time.time()
+            pipe.used = time.monotonic()
             pipe.users = max(0, pipe.users - 1)
 
     def broke(self, ticket_or_key, pipe=None):
@@ -421,7 +573,7 @@ class Pipes:
         live = []
         for p in pipes:
             with p.stop_lock:
-                if p.stopped or p.said.closed:
+                if p.stopped:
                     continue
                 p.stopped = True
                 try:
@@ -459,42 +611,44 @@ class Pipes:
                     pass
         finally:
             for p in live:
-                try:
-                    p.said.close()
-                except OSError:
-                    pass
+                _STDERR_DRAIN.remove(p.proc.stderr)
+                self._release_port(p.port)
 
-    @staticmethod
-    def _stop(pipe):
+    def _stop(self, pipe):
         if not pipe:
             return ""
         with pipe.stop_lock:
-            if pipe.stopped or pipe.said.closed:
+            if pipe.stopped:
                 return ""
             pipe.stopped = True
-            pipe.proc.terminate()
+            try:
+                pipe.proc.terminate()
+            except OSError:
+                pass
             # What the link program said as it stopped, for the log, with any connect code cut out.
             try:
                 pipe.proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                pipe.proc.kill()
+                try:
+                    pipe.proc.kill()
+                except OSError:
+                    pass
                 try:
                     pipe.proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     pass
+            finally:
+                _STDERR_DRAIN.remove(pipe.proc.stderr)
+                self._release_port(pipe.port)
             try:
-                size = pipe.said.seek(0, 2)
-                pipe.said.seek(max(0, size - 2000))
-                last = pipe.said.read().decode("utf-8", "replace").strip().splitlines()[-1:]
+                last = bytes(pipe.stderr_buf).decode("utf-8", "replace").strip().splitlines()[-1:]
                 return redact_stderr(last[0]) if last else ""
             except (OSError, ValueError):
                 return ""
-            finally:
-                pipe.said.close()
 
     def sweep_once(self):
         with self.lock:
-            now = time.time()
+            now = time.monotonic()
             gone = [k for k, p in self.open.items()
                     if (p.users <= 0 and now - p.used > IDLE_SECONDS) or not p.alive()]
             pipes = [self.open.pop(k) for k in gone]
@@ -1208,6 +1362,7 @@ if __name__ == "__main__":
     try:
         server.serve_forever()
     finally:
+        # Stop accepting new connections immediately before draining in-flight uploads.
+        server.server_close()
         server.wait_idle(timeout=20.0)
         PIPES.close_all()
-        server.server_close()

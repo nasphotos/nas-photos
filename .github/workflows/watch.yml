@@ -25,23 +25,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" > releases.json
-          # Newest by version, as server/deploy.sh picks it.
+          # Paginate all releases so companion-* releases can never crowd out website vX.Y.Z releases.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > releases.json
           python3 - > latest.txt <<'PY'
           import json, re
           pat = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
-          rel = [r for r in json.load(open("releases.json"))
-                 if not r["draft"] and not r["prerelease"] and pat.fullmatch(r["tag_name"])]
+          pages = json.load(open("releases.json"))
+          flat = [r for p in pages for r in (p if isinstance(p, list) else [p])]
+          rel = [r for r in flat
+                 if isinstance(r, dict) and not r.get("draft") and not r.get("prerelease") and pat.fullmatch(r.get("tag_name", ""))]
           if rel:
               r = max(rel, key=lambda r: tuple(int(x) for x in r["tag_name"][1:].split(".")))
               print(r["tag_name"], r["published_at"])
           PY
           latest=""; published=""
           read -r latest published < latest.txt || true
-          if [ -z "${latest:-}" ]; then echo "no release yet"; exit 0; fi
+          # Always check deploy.json heartbeat even when no website vX.Y.Z release exists yet.
           curl -fsS --retry 3 --retry-delay 10 --max-time 30 -o deploy.json https://nasphotos.app/deploy.json
           echo "server: $(cat deploy.json)"
-          python3 - "$latest" "$published" <<'PY'
+          python3 - "${latest:-}" "${published:-}" <<'PY'
           import datetime as dt, json, re, sys
           latest, published = sys.argv[1], sys.argv[2]
           s = json.load(open("deploy.json"))
@@ -49,8 +51,11 @@ jobs:
           when = lambda t: dt.datetime.fromisoformat(t.replace("Z", "+00:00"))
           ver = lambda t: tuple(int(x) for x in t[1:].split("."))
           pat = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
-          if now - when(s["checked"]) > dt.timedelta(hours=1):
-              sys.exit(f"the server has not looked for releases since {s['checked']}")
+          if abs(now - when(s["checked"])) > dt.timedelta(hours=1):
+              sys.exit(f"the server heartbeat is stale or skewed ({s['checked']})")
+          if not latest:
+              print("no website release yet; server heartbeat ok")
+              sys.exit(0)
           deployed, hold = s.get("deployed") or "", s.get("hold") or ""
           if deployed == latest:
               sys.exit(0)

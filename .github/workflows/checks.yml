@@ -1,6 +1,7 @@
 # Runs on every push, pull request and release tag. A tag (v1.2.3) whose checks pass gets a
 # GitHub release, and the server deploys only releases (server/deploy.sh), after checking the
 # tag's signature and that these checks passed on its commit.
+# Companion releases (companion-vX.Y.Z, companion-channel) do not match v* and are ignored here.
 name: checks
 
 on:
@@ -32,15 +33,27 @@ jobs:
         run: |
           python3 test_relay.py
           python3 test_pipes.py
-      - name: Deploy script tests
+      - name: Deploy and watch script tests
         run: |
           GIT_CONFIG_NOSYSTEM=1 python3 server/test_deploy.py
           python3 server/test_watch.py
-      - name: Server scripts parse
+      - name: Server and companion scripts parse and lint
         run: |
-          for f in server/*.sh scripts/*.sh; do sh -n "$f"; done
-          shellcheck -S warning -s sh server/*.sh
+          for f in server/*.sh scripts/*.sh companion/worker.sh; do sh -n "$f"; done
+          shellcheck -S warning -s sh server/*.sh companion/worker.sh
           shellcheck -S warning scripts/*.sh
+          python3 - <<'PY'
+          import re, sys
+          text = open("companion/compose.yml").read()
+          bad = [(i+1, l) for i, l in enumerate(text.splitlines()) if re.search(r'(?<!\$)\$(?!\$)', l)]
+          assert not bad, f"unescaped $ in companion/compose.yml: {bad}"
+          m = re.search(r'      - \|\n(.*)', text, re.S)
+          assert m, "command block not found"
+          lines = [l[8:] if l.startswith("        ") else l for l in m.group(1).splitlines()]
+          open("/tmp/starter.sh", "w").write("\n".join(lines).replace("$$", "$") + "\n")
+          PY
+          sh -n /tmp/starter.sh
+          shellcheck -S warning -s sh /tmp/starter.sh
           python3 -m py_compile relay/relay.py server/build_cloud_init.py
       - name: Caddyfile is valid
         run: |
@@ -64,6 +77,11 @@ jobs:
         run: |
           test "$(grep -c . server/allowed-signers)" -eq 1
           grep -Eq '^release@nasphotos\.app namespaces="git" ssh-ed25519 [A-Za-z0-9+/=]+( .*)?$' server/allowed-signers
+      - name: Companion signers are two ed25519 keys (no placeholders)
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
+        run: |
+          ! grep -q '__COMPANION_' companion/compose.yml
+          test "$(grep -Ec 'companion@nasphotos\.app namespaces="nasphotos-companion" ssh-ed25519 [A-Za-z0-9+/=]+' companion/compose.yml)" -eq 2
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -73,13 +91,19 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Create the release
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify tag signature and create the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           printf '%s\n' "$TAG" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' \
             || { echo "release tags look like v1.2.3"; exit 1; }
+          git -c gpg.format=ssh -c gpg.ssh.program=ssh-keygen -c gpg.ssh.allowedSignersFile=server/allowed-signers \
+            verify-tag "$TAG"
           sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/relay/relay.py?ref=$GITHUB_SHA" --jq .content | base64 -d | sha256sum | cut -d' ' -f1)
           printf 'Commit: %s\nrelay.py SHA-256: %s\n' "$GITHUB_SHA" "$sha" > notes.txt
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.txt --verify-tag

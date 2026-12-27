@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Generates `relay/cloud-init.yaml` from its single-source files:
-  - relay/relay.py
-  - server/nasphotos-relay.service
-  - server/Caddyfile (__DOMAIN__ -> nasphotos.app)
-  - store/site/index.html
-  - store/site/privacy.html
+"""Generates a minimal bootstrap-only `relay/cloud-init.yaml` from single-source server files:
+  - server/allowed-signers
+  - server/deploy.sh
+  - server/nasphotos-deploy.service
+  - server/nasphotos-deploy.timer
+
+Instead of duplicating dumbpipe checksums, relay.py, Caddyfile, and a stale subset of site/,
+cloud-init installs the base packages (python3, curl, git, ufw, caddy), creates the `relay` user,
+installs the signed-release deployer, and lets `nasphotos-deploy` install the newest verified
+signed release on first boot.
 
 Run:
   python3 server/build_cloud_init.py          # regenerate relay/cloud-init.yaml
@@ -17,12 +21,11 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "relay", "cloud-init.yaml")
-DOMAIN = "nasphotos.app"
 HETZNER_USER_DATA_MAX = 32768
 
 HEADER = """#cloud-config
 package_update: true
-packages: [python3, curl, debian-keyring, debian-archive-keyring, apt-transport-https, gnupg]
+packages: [python3, curl, git, ufw, debian-keyring, debian-archive-keyring, apt-transport-https, gnupg]
 users:
   - default
   - name: relay
@@ -33,32 +36,21 @@ write_files:
 """
 
 FOOTER = """runcmd:
-  - mkdir -p /home/relay && chown relay /home/relay
-  - curl -fsSL -o /tmp/dumbpipe.tgz https://github.com/n0-computer/dumbpipe/releases/download/v0.40.2/dumbpipe-v0.40.2-linux-x86_64.tar.gz
-  - echo '25823c4fb7d10430740a1b57111108c6950c2eb901874a7ebd894bda5894089d  /tmp/dumbpipe.tgz' | sha256sum -c - && mkdir -p /tmp/dumbpipe && tar xzf /tmp/dumbpipe.tgz -C /tmp/dumbpipe && install -m 0755 /tmp/dumbpipe/dumbpipe /usr/local/bin/dumbpipe && rm -rf /tmp/dumbpipe /tmp/dumbpipe.tgz
+  - mkdir -p /home/relay /etc/nasphotos /var/lib/nasphotos/public && chown relay /home/relay
   - curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
   - curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt -o /etc/apt/sources.list.d/caddy-stable.list
   - apt-get update && apt-get install -y caddy
-  - mv /etc/caddy/Caddyfile.nasphotos /etc/caddy/Caddyfile
   - mkdir -p /etc/ssh/sshd_config.d && printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\nPermitRootLogin prohibit-password\\n' > /etc/ssh/sshd_config.d/10-nasphotos.conf && sshd -t && (systemctl reload ssh || systemctl reload sshd || true)
   - ufw allow 80/tcp && ufw allow 443/tcp && ufw --force enable
-  - systemctl daemon-reload && systemctl enable --now nasphotos-relay && systemctl restart caddy
-  - for i in $(seq 120); do getent hosts upload.nasphotos.app >/dev/null && getent hosts www.nasphotos.app >/dev/null && getent hosts nasphotos.app >/dev/null && break; sleep 30; done; sleep 60; systemctl restart caddy
+  - systemctl daemon-reload && systemctl enable --now nasphotos-deploy.timer
+  - /usr/local/sbin/nasphotos-deploy || true
+  - for i in $(seq 120); do getent hosts upload.nasphotos.app >/dev/null && getent hosts www.nasphotos.app >/dev/null && getent hosts nasphotos.app >/dev/null && break; sleep 30; done; sleep 60; systemctl restart caddy || true
 """
 
 
 def _read(rel):
     with open(os.path.join(ROOT, rel), "r", encoding="utf-8") as f:
         return f.read()
-
-
-def _read_site(name):
-    for folder in ("store/site", "site"):
-        path = os.path.join(ROOT, folder, name)
-        if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                return f.read()
-    raise FileNotFoundError(os.path.join(ROOT, "store/site", name))
 
 
 def _yaml_file(path, permissions, content, compress=False):
@@ -86,12 +78,10 @@ def _yaml_file(path, permissions, content, compress=False):
 
 def render():
     parts = [HEADER]
-    parts.append(_yaml_file("/opt/nasphotos-relay/relay.py", "0755", _read("relay/relay.py"), compress=True))
-    parts.append(_yaml_file("/etc/systemd/system/nasphotos-relay.service", "0644", _read("server/nasphotos-relay.service")))
-    caddy = _read("server/Caddyfile").replace("__DOMAIN__", DOMAIN)
-    parts.append(_yaml_file("/etc/caddy/Caddyfile.nasphotos", "0644", caddy))
-    parts.append(_yaml_file("/srv/site/index.html", "0644", _read_site("index.html"), compress=True))
-    parts.append(_yaml_file("/srv/site/privacy.html", "0644", _read_site("privacy.html"), compress=True))
+    parts.append(_yaml_file("/etc/nasphotos/allowed-signers", "0644", _read("server/allowed-signers")))
+    parts.append(_yaml_file("/usr/local/sbin/nasphotos-deploy", "0755", _read("server/deploy.sh"), compress=True))
+    parts.append(_yaml_file("/etc/systemd/system/nasphotos-deploy.service", "0644", _read("server/nasphotos-deploy.service")))
+    parts.append(_yaml_file("/etc/systemd/system/nasphotos-deploy.timer", "0644", _read("server/nasphotos-deploy.timer")))
     parts.append(FOOTER)
     return "".join(parts)
 

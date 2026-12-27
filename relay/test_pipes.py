@@ -91,13 +91,13 @@ try:
     # All links busy: a new NAS is refused rather than closing one in use (and doesn't burn rate budget).
     _, _, pb = pipes.take(T("b"), "who-3")
     _, _, pc = pipes.take(T("c"), "who-3")
-    starts_before = len(pipes.started["who-4"])
+    starts_before = len(pipes.started.get("who-4", ()))
     try:
         pipes.take(T("d"), "who-4")
         check("no room while every link is in use", False, "taken")
     except OverflowError:
         check("no room while every link is in use without burning rate budget",
-              len(pipes.started["who-4"]) == starts_before)
+              len(pipes.started.get("who-4", ())) == starts_before and "who-4" not in pipes.started)
     pipes.give_back(pb); pipes.give_back(pc)
 
     # [S1] Stubborn process ignoring SIGTERM gets SIGKILLed and reaped (no zombie: poll() is not None).
@@ -134,8 +134,8 @@ try:
         check("[B3 R2] rate-limited stale pipe take raises OverflowError", False, "did not raise")
     except OverflowError:
         check("[B3 R2] stale pipe stopped & reaped even when _check_new raises",
-              stale_pipe.stopped and stale_pipe.said.closed and stale_pipe.proc.poll() is not None,
-              (stale_pipe.stopped, stale_pipe.said.closed, stale_pipe.proc.poll()))
+              stale_pipe.stopped and stale_pipe.proc.stderr.closed and stale_pipe.proc.poll() is not None,
+              (stale_pipe.stopped, stale_pipe.proc.stderr.closed, stale_pipe.proc.poll()))
 
     # [B3 R2] Pipes.take() still stops `evicted` when _start() raises ConnectionError.
     _, _, p_keep1 = pipes.take(T("ev1"), "who-ev")
@@ -150,17 +150,31 @@ try:
         check("[B3 R2] _start failure raises ConnectionError", False, "did not raise")
     except ConnectionError:
         check("[B3 R2] evicted pipe stopped & reaped even when _start raises",
-              p_keep1.stopped and p_keep1.said.closed and p_keep1.proc.poll() is not None,
-              (p_keep1.stopped, p_keep1.said.closed, p_keep1.proc.poll()))
+              p_keep1.stopped and p_keep1.proc.stderr.closed and p_keep1.proc.poll() is not None,
+              (p_keep1.stopped, p_keep1.proc.stderr.closed, p_keep1.proc.poll()))
     finally:
         relay.DUMBPIPE = old_dumbpipe
 
     # [S7 R2] Pipes.sweep_once() reaps idle pipes past IDLE_SECONDS (1 s).
-    p_keep2.used = time.time() - 5
+    p_keep2.used = time.monotonic() - 5
     pipes.sweep_once()
     check("[S7 R2] sweep_once() reaps idle pipes",
           K("ev2") not in pipes.open and p_keep2.stopped and p_keep2.proc.poll() is not None,
           (K("ev2") in pipes.open, p_keep2.stopped, p_keep2.proc.poll()))
+
+    # [B4] Port reservation tracks live pipe ports and releases them after stop.
+    _, port_res, p_res = pipes.take(T("res"), "who-res")
+    in_set = port_res in pipes.ports
+    pipes.give_back(p_res)
+    pipes.close(T("res"), only=p_res)
+    check("[B4] port reserved while pipe lives and released on stop",
+          in_set and port_res not in pipes.ports, (in_set, port_res in pipes.ports))
+
+    # [S6] Concurrent broke() on an already-started pipe does not poison pipes.dead.
+    _, _, p_br = pipes.take(T("brk"), "who-brk")
+    pipes.broke(T("brk"), p_br)
+    check("[S6] broke() on started pipe does not poison dead map",
+          K("brk") not in pipes.dead, list(pipes.dead))
 finally:
     pipes.close_all()
     nas.close()
