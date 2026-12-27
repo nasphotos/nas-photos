@@ -67,11 +67,17 @@ jobs:
           test -s site/style.css
           test -s site/reel.js
           cmp -s companion/compose.yml site/compose.yml || { echo "site/compose.yml out of sync with companion/compose.yml"; exit 1; }
+          cmp -s companion/compose.yml site/company/nas-photos/compose.yml || { echo "site/company/nas-photos/compose.yml out of sync with companion/compose.yml"; exit 1; }
           # Every local image and page a page links to exists.
           missing=0
           for ref in $(grep -ho 'src="/[^"]*"\|href="/[^"]*"' site/*.html | sed 's/.*="\/\([^"?#]*\).*/\1/' | sort -u); do
             [ -z "$ref" ] && continue
             if [ ! -e "site/$ref" ] && [ ! -e "site/$ref.html" ]; then echo "missing: /$ref"; missing=1; fi
+          done
+          # The company website (site/company) is its own address, so its links start there.
+          for ref in $(find site/company -name '*.html' -exec grep -ho 'src="/[^"]*"\|href="/[^"]*"' {} + | sed 's/.*="\/\([^"?#]*\).*/\1/' | sort -u); do
+            [ -z "$ref" ] && continue
+            if [ ! -f "site/company/$ref" ] && [ ! -f "site/company/$ref.html" ] && [ ! -f "site/company/$ref/index.html" ]; then echo "missing: company /$ref"; missing=1; fi
           done
           exit $missing
       - name: Signers file is one ed25519 key

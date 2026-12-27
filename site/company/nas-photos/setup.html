@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up NAS Photos</title>
+<meta name="description" content="How to connect NAS Photos to the photo server on your NAS: Immich, the companion, signing in and backup.">
+<link rel="icon" href="/nas-photos/img/icon-32.png">
+<link rel="apple-touch-icon" href="/nas-photos/img/icon-180.png">
+<link rel="stylesheet" href="/nas-photos/style.css?v=1795df7e6a">
+</head>
+<body>
+<header class="bar"><nav>
+<a class="home" href="/nas-photos"><img src="/nas-photos/img/icon-64.png" alt="">NAS Photos</a>
+<a href="/nas-photos/setup">Set Up</a>
+<a href="/nas-photos/faq">Questions</a>
+<a href="/nas-photos/privacy">Privacy</a>
+</nav></header>
+<main>
+<h1>Set up NAS Photos</h1>
+<p class="lead">About fifteen minutes, most of it on your NAS. You only do it once.</p>
+
+<ol class="steps">
+<li>
+<h3>Install Immich on your NAS</h3>
+<p>NAS Photos works with <a href="https://immich.app">Immich</a>, a free, open-source photo server. Most NAS devices (UGREEN, Synology, QNAP, TrueNAS, Unraid and others) can run it in Docker. Follow <a href="https://docs.immich.app/install/requirements">Immich's own install guide</a> for your NAS, then open its web page and create your account.</p>
+<p class="small">Already using Immich? Skip to step 2.</p>
+</li>
+<li>
+<h3>Add your existing photos (optional)</h3>
+<p>If your NAS already has a folder of photos, add it in Immich's web page under Administration › External Libraries. Immich shows those photos without copying them. When the folder holds the same file as your iPhone or iPad, with the same name, date and size, it normally isn't sent again; if the two differ, you may see the photo twice.</p>
+</li>
+<li>
+<h3>Add the NAS Photos companion</h3>
+<p>The companion lets the app reach your NAS from anywhere, with no port forwarding and nothing made public, and it is what makes background backup possible. In your NAS's Docker app, create a new Compose project named <code>nasphotos-connect</code> and paste in <a href="/nas-photos/compose.yml">this compose file</a>. It expects Immich on the same NAS at port 2283 and installs signed updates automatically.</p>
+<p class="small">This file is newer than the copy built into NAS Photos 1.0–1.2. If you already run an older companion, see <a href="https://github.com/nasphotos/nas-photos/blob/main/companion/README.md#updating-an-older-companion-one-time">the one-time update steps</a> for UGREEN, Synology and QNAP (keeping <code>./state</code> keeps your connect code).</p>
+<p>Start it and open the container's log. It shows your <strong>connect code</strong> twice: as a square code to scan with your iPhone or iPad, and as the line that starts with <code>endpoint</code>, to copy and paste. Keep it to yourself: it leads to your Immich sign-in page.</p>
+</li>
+<li>
+<h3>Sign in on your iPhone or iPad</h3>
+<p>Open NAS Photos, tap Get Started, then Yes, I Have a Code. Scan the square code in the log, or paste the line. Then sign in with your Immich email and password. The app has the same steps for your NAS's own Docker app built in, if you would rather follow along there.</p>
+<p class="small">At home without the companion? You can enter your NAS's address instead, for example <code>192.168.1.20:2283</code>. The app then works on your home network, or through a VPN into it, but cannot back up with the app closed.</p>
+<p class="small">Already signed in on another device? There, tap the drive button at the top of Collections, then Sign In Another Device, and scan the code it shows. No password to type.</p>
+</li>
+<li>
+<h3>Turn on Backup</h3>
+<p>The app offers to turn on backup as soon as you have signed in (later: the drive button at the top of Collections › Backup › Back Up This iPhone or Back Up This iPad). Allow access to all your photos when asked: backup needs to see the whole library. The first backup is the long one; leave the app open, with the device plugged in and on Wi-Fi. After that, new photos are sent by themselves, even with the app closed.</p>
+<p class="small">Background backup needs a connect code. Cellular data is off unless you turn on Use Cellular Data.</p>
+</li>
+</ol>
+
+<h2>Next</h2>
+<p>When your photos are on your NAS, Free Up Space (the drive button at the top of Collections) can remove them from your device to make room. Nothing is removed until you confirm, and only photos confirmed to be on your NAS.</p>
+<p>NAS Photos for Mac, which is on its way, uses the same set-up: once Immich and the companion are running, choose Get Started on the Mac, then Yes, I Have a Code. It needs a Mac with Apple silicon and macOS 27 or later.</p>
+<p>Something not working? See <a href="/nas-photos/faq">questions and answers</a>, or write to <a href="mailto:support@myobligatoryllc.com">support@myobligatoryllc.com</a>.</p>
+</main>
+<footer><div>
+<span>NAS Photos is an independent app. It is not made by or affiliated with the Immich project or any NAS maker.</span>
+<a href="mailto:support@myobligatoryllc.com">support@myobligatoryllc.com</a>
+<a href="/nas-photos/privacy">Privacy Policy</a>
+<a href="/">© 2026 My Obligatory LLC</a>
+</div></footer>
+</body>
+</html>
