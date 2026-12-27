@@ -15,7 +15,7 @@ permissions:
 jobs:
   watch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Relay and site answer
         run: |
@@ -70,3 +70,6 @@ jobs:
               sys.exit(f"server runs {deployed or 'nothing yet'}, newest release is {latest}")
           print(f"release {latest} is {age} old; waiting for the server")
           PY
+      - name: Relay answers at its second name
+        if: ${{ !cancelled() }}
+        run: curl -fsS --retry 3 --retry-delay 10 --max-time 30 -o /dev/null https://nas-photos-upload.myobligatoryllc.com/health

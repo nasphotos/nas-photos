@@ -7,7 +7,9 @@
 	}
 }
 
-upload.__DOMAIN__ {
+# Two names for the same relay, each with its own certificate. Released apps have the first one
+# built in, so it stays, and neither name forwards to the other.
+upload.__DOMAIN__, nas-photos-upload.myobligatoryllc.com {
 	request_body {
 		max_size 20GB
 	}
