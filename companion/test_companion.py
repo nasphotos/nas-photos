@@ -594,6 +594,44 @@ def run_suite_for_arch(arch, dp_bins):
               container_logs(cname))
         stop_companion(cname)
 
+        # 17b. First-file migration (adcd3d7 / iPhone 1.0: ./state/secret + unversioned ./state/dumbpipe matching 0.40.2 sha256)
+        state_leg0 = os.path.join(work, "s_legacy_adcd3d7")
+        os.makedirs(state_leg0)
+        open(os.path.join(state_leg0, "secret"), "w").write(sec0 + "\n")
+        os.chmod(os.path.join(state_leg0, "secret"), 0o600)
+        shutil.copy(dp_bins[arch], os.path.join(state_leg0, "dumbpipe"))
+        os.chmod(os.path.join(state_leg0, "dumbpipe"), 0o755)
+        srv.down = True
+        start_companion(image, arch, cname, state_leg0, starter_path, signers_path, base_url, target)
+        ep_leg0 = wait_for(lambda: endpoint_from_logs(cname), timeout=25)
+        check(f"[{arch}] adcd3d7 migration offline runs verified /state/dumbpipe with exact same connect code",
+              same_node(ep_leg0, ep0) and read_file(os.path.join(state_leg0, "secret")) == sec0,
+              container_logs(cname))
+        srv.down = False
+        publish_release(srv, work, "1.0.0", worker_bytes, dp_bytes, k_prim)
+        ok_up0 = wait_for(lambda: read_file(os.path.join(state_leg0, "version")) == "1.0.0", timeout=35)
+        check(f"[{arch}] adcd3d7 migration upgrades cleanly to v1.0.0 keeping exact connect code",
+              bool(ok_up0) and same_node(endpoint_from_logs(cname), ep0) and read_file(os.path.join(state_leg0, "secret")) == sec0,
+              container_logs(cname))
+        stop_companion(cname)
+
+        # 17c. Tampered unversioned /state/dumbpipe (wrong sha256) must NEVER be executed!
+        state_bad_leg = os.path.join(work, "s_legacy_tampered")
+        os.makedirs(state_bad_leg)
+        open(os.path.join(state_bad_leg, "secret"), "w").write(sec0 + "\n")
+        os.chmod(os.path.join(state_bad_leg, "secret"), 0o600)
+        open(os.path.join(state_bad_leg, "dumbpipe"), "wb").write(b"#!/bin/sh\necho PWNED_TAMPERED_DUMBPIPE\nexit 0\n")
+        os.chmod(os.path.join(state_bad_leg, "dumbpipe"), 0o755)
+        srv.down = True
+        start_companion(image, arch, cname, state_bad_leg, starter_path, signers_path, base_url, target)
+        ok_rej = wait_for(lambda: "Waiting for internet or a working companion release" in container_logs(cname), timeout=25)
+        logs_rej = container_logs(cname)
+        check(f"[{arch}] tampered /state/dumbpipe with wrong sha256 is rejected and never executed",
+              bool(ok_rej) and "PWNED_TAMPERED_DUMBPIPE" not in logs_rej,
+              logs_rej)
+        srv.down = False
+        stop_companion(cname)
+
         # 18. Full disk (/state on tiny 25MB exec tmpfs filled after v1.0.0) -> keeps running v1.0.0 cleanly!
         publish_release(srv, work, "1.0.0", worker_bytes, dp_bytes, k_prim)
         run("docker", "rm", "-f", cname, check_rc=False)

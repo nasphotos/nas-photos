@@ -251,14 +251,37 @@ services:
           rm -f "$$PID_FILE" "$$EP_FILE" 2>/dev/null || true
         }
 
+        legacy_bin() {
+          if [ -x /state/dumbpipe-0.40.2 ] && [ -f /state/dumbpipe-0.40.2 ] && [ ! -L /state/dumbpipe-0.40.2 ]; then
+            printf '%s\n' /state/dumbpipe-0.40.2
+            return 0
+          fi
+          # Very first compose.yml (adcd3d7, iPhone 1.0) stored dumbpipe v0.40.2 at /state/dumbpipe without a version suffix.
+          # Only accept it if its SHA-256 matches the official dumbpipe v0.40.2 binary for this processor.
+          if [ -x /state/dumbpipe ] && [ -f /state/dumbpipe ] && [ ! -L /state/dumbpipe ]; then
+            case "$$ARCH" in
+              x86_64)  lb_want="71e7a966a8a37fda78ded1f57dc5ca68add9421dddc1948b4101e1f38e0c0d56" ;;
+              aarch64) lb_want="c663e0e86e9c730264ff60fa4fb9a27036728efc83dd805a193ed83df322233d" ;;
+              *) return 1 ;;
+            esac
+            lb_got="$$(sha256sum /state/dumbpipe 2>/dev/null | awk '{print $$1}')"
+            if [ "$$lb_got" = "$$lb_want" ]; then
+              printf '%s\n' /state/dumbpipe
+              return 0
+            fi
+          fi
+          return 1
+        }
+
         start_legacy() {
+          sl_bin="$$(legacy_bin)" || return 1
           rm -f "$$PID_FILE" "$$EP_FILE" /tmp/legacy-tunnel.fifo 2>/dev/null || true
           mkfifo /tmp/legacy-tunnel.fifo
           (
             dp=""
             trap '[ -n "$$dp" ] && kill -TERM "$$dp" 2>/dev/null || true; [ -n "$$dp" ] && wait "$$dp" 2>/dev/null || true; rm -f /tmp/legacy-tunnel.fifo "$$PID_FILE"; exit 0' TERM INT
-            echo "NAS Photos companion (legacy dumbpipe-0.40.2)"
-            IROH_SECRET="$$SECRET_KEY" /state/dumbpipe-0.40.2 listen-tcp --host "$$TARGET" > /tmp/legacy-tunnel.fifo 2>&1 &
+            echo "NAS Photos companion (legacy $$(basename "$$sl_bin"))"
+            IROH_SECRET="$$SECRET_KEY" "$$sl_bin" listen-tcp --host "$$TARGET" > /tmp/legacy-tunnel.fifo 2>&1 &
             dp=$$!
             printf '%s\n' "$$dp" > "$$PID_FILE.part" && mv -f "$$PID_FILE.part" "$$PID_FILE"
             shown=""
@@ -293,7 +316,7 @@ services:
             WORK_PID=$$!
             return 0
           fi
-          if [ -x /state/dumbpipe-0.40.2 ]; then
+          if legacy_bin >/dev/null; then
             start_legacy
             return 0
           fi
@@ -304,8 +327,8 @@ services:
           cb_cur="$$(read_ver /state/current)"
           if [ -n "$$cb_cur" ] && [ -x "/state/releases/v$$cb_cur/dumbpipe" ]; then
             printf '%s\n' "/state/releases/v$$cb_cur/dumbpipe"
-          elif [ -x /state/dumbpipe-0.40.2 ]; then
-            printf '%s\n' "/state/dumbpipe-0.40.2"
+          elif cb_leg="$$(legacy_bin)"; then
+            printf '%s\n' "$$cb_leg"
           fi
         }
 
@@ -746,7 +769,7 @@ services:
           tcr_prev="$$(read_ver /state/prev)"
           if [ -n "$$tcr_prev" ] && [ "$$tcr_prev" != "$$tcr_cur" ] && [ -x "/state/releases/v$$tcr_prev/worker.sh" ] && [ -x "/state/releases/v$$tcr_prev/dumbpipe" ]; then
             :
-          elif [ -x /state/dumbpipe-0.40.2 ]; then
+          elif legacy_bin >/dev/null; then
             tcr_prev=""
           else
             return 1
