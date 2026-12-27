@@ -72,6 +72,7 @@ IDLE_SECONDS = int(os.environ.get("IDLE_SECONDS", "600"))
 NEW_PIPES_PER_MINUTE = int(os.environ.get("NEW_PIPES_PER_MINUTE", "10"))
 MAX_THREADS = int(os.environ.get("MAX_THREADS", "200"))
 READ_TIMEOUT = int(os.environ.get("READ_TIMEOUT", "120"))
+HEADER_TIMEOUT = float(os.environ.get("HEADER_TIMEOUT", "10"))
 CHUNK_LINE_TIMEOUT = float(os.environ.get("CHUNK_LINE_TIMEOUT", "10"))
 REFUSE_TIMEOUT = float(os.environ.get("REFUSE_TIMEOUT", "0.5"))
 UPSTREAM_CONNECT_TIMEOUT = float(os.environ.get("UPSTREAM_CONNECT_TIMEOUT", "10"))
@@ -458,16 +459,7 @@ class Pipes:
         self.give_back(pipe)
         said = self.close(key, pipe)
         if failed_to_start:
-            with self.lock:
-                now = time.monotonic()
-                if len(self.dead) >= MAX_DEAD:
-                    expired = [k for k, until in self.dead.items() if until <= now]
-                    for k in expired:
-                        del self.dead[k]
-                    while len(self.dead) >= MAX_DEAD:
-                        oldest = min(self.dead.items(), key=lambda kv: kv[1])[0]
-                        del self.dead[oldest]
-                self.dead[key] = now + DEAD_SECONDS
+            self.mark_dead(key)
         raise ConnectionError("link to the NAS did not start" + (f": {said}" if said else ""))
 
     def _check_new(self, who):
@@ -547,9 +539,25 @@ class Pipes:
             pipe.used = time.monotonic()
             pipe.users = max(0, pipe.users - 1)
 
-    def broke(self, ticket_or_key, pipe=None):
+    def mark_dead(self, ticket_or_key):
+        """Refuse a ticket whose link failed to start or broke before answering for DEAD_SECONDS."""
+        key = self._key(ticket_or_key)
+        with self.lock:
+            now = time.monotonic()
+            if len(self.dead) >= MAX_DEAD:
+                expired = [k for k, until in self.dead.items() if until <= now]
+                for k in expired:
+                    del self.dead[k]
+                while len(self.dead) >= MAX_DEAD:
+                    oldest = min(self.dead.items(), key=lambda kv: kv[1])[0]
+                    del self.dead[oldest]
+            self.dead[key] = now + DEAD_SECONDS
+
+    def broke(self, ticket_or_key, pipe=None, mark_dead=False):
         """A connection through this NAS's pipe failed: close that pipe so the next upload starts anew."""
         self.close(ticket_or_key, only=pipe)
+        if mark_dead:
+            self.mark_dead(ticket_or_key)
 
     def _drop(self, key):
         return self.open.pop(key, None)
@@ -709,6 +717,20 @@ class Server(ThreadingHTTPServer):
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
+            # Keep local /health probes (update.sh) answering even if worker threads are saturated.
+            if client_address and client_address[0] in ("127.0.0.1", "::1"):
+                try:
+                    request.settimeout(0.5)
+                    head = request.recv(32, socket.MSG_PEEK)
+                    if head.startswith((b"GET /health ", b"GET /health\r", b"GET /health\n")):
+                        request.recv(4096)
+                        request.sendall(b"HTTP/1.1 200 OK\r\nx-relay-result: 200\r\n"
+                                        b"Content-Type: text/plain\r\nContent-Length: 3\r\n"
+                                        b"Connection: close\r\n\r\nok\n")
+                        self.shutdown_request(request)
+                        return
+                except OSError:
+                    pass
             try:
                 request.settimeout(1.0)
                 request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nx-relay-result: relay-busy\r\n"
@@ -737,7 +759,16 @@ class Server(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "nasphotos-relay/1"
-    timeout = READ_TIMEOUT  # a client that stops sending is let go
+    timeout = HEADER_TIMEOUT  # short timeout while reading request line + headers; raised for body
+
+    def parse_request(self):
+        ok = super().parse_request()
+        if ok:
+            try:
+                self.connection.settimeout(READ_TIMEOUT)
+            except OSError:
+                pass
+        return ok
 
     def log_message(self, fmt, *args):  # quiet; log() says what matters, without secrets
         pass
@@ -1049,8 +1080,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.refuse(expected_length)
                 return self.answer(u.status, u.body, {"Content-Type": "application/json"}, why=f"photo-server-{u.status}")
             except LinkDown:
-                # The link answered nothing: no point taking the body. The pipe goes.
-                PIPES.broke(key, pipe)
+                # The link answered nothing: no point taking the body. Close the pipe and cool down the ticket.
+                PIPES.broke(key, pipe, mark_dead=True)
                 log("nas", nas, "not reachable through its link")
                 self.refuse(expected_length)
                 return self.answer(503, headers={"Retry-After": "60"}, why="nas-unreachable")
@@ -1069,7 +1100,7 @@ class Handler(BaseHTTPRequestHandler):
         # Only a link that cannot be reached at all is closed: the other uploads to the same NAS
         # share it (Fable 8 Dec, 1.7: one stalled phone closed it under five healthy uploads).
         if pipe_dead:
-            PIPES.broke(key, pipe)
+            PIPES.broke(key, pipe, mark_dead=True)
         if status in (200, 201):
             try:
                 data = json.loads(reply or b"{}")

@@ -24,13 +24,17 @@ cleanup() {
 trap 'cleanup; exit 0' TERM INT
 trap 'rm -f "$FIFO" "$PID_FILE"' EXIT
 
+DP_SECRET="${IROH_SECRET:-}"
+unset IROH_SECRET
+
 DP_VER="$("$BIN" --version 2>/dev/null | head -n 1 || echo unknown)"
 echo "NAS Photos companion v$VER ($DP_VER)"
 
 rm -f "$FIFO" "$EP_FILE"
 mkfifo "$FIFO"
 
-"$BIN" listen-tcp --host "$TARGET" > "$FIFO" 2>&1 &
+IROH_SECRET="$DP_SECRET" "$BIN" listen-tcp --host "$TARGET" > "$FIFO" 2>&1 &
+DP_SECRET=""
 DP_PID=$!
 printf '%s\n' "$DP_PID" > "$PID_FILE.part" && mv -f "$PID_FILE.part" "$PID_FILE"
 

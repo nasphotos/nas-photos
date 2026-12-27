@@ -32,7 +32,7 @@
 </li>
 <li>
 <h3>Add the NAS Photos companion</h3>
-<p>The companion lets the app reach your NAS from anywhere, with no port forwarding and nothing made public, and it is what makes background backup possible. In your NAS's Docker app, create a new Compose project named <code>nasphotos-connect</code> and paste in <a href="https://github.com/nasphotos/nas-photos/blob/main/companion/compose.yml">this compose file</a>. It expects Immich on the same NAS at port 2283 and installs signed updates automatically.</p>
+<p>The companion lets the app reach your NAS from anywhere, with no port forwarding and nothing made public, and it is what makes background backup possible. In your NAS's Docker app, create a new Compose project named <code>nasphotos-connect</code> and paste in <a href="/compose.yml">this compose file</a>. It expects Immich on the same NAS at port 2283 and installs signed updates automatically.</p>
 <p class="small">This file is newer than the copy built into NAS Photos 1.0–1.2. If you already run an older companion, see <a href="https://github.com/nasphotos/nas-photos/blob/main/companion/README.md#updating-an-older-companion-one-time">the one-time update steps</a> for UGREEN, Synology and QNAP (keeping <code>./state</code> keeps your connect code).</p>
 <p>Start it and open the container's log. It shows your <strong>connect code</strong> twice: as a square code to scan with your iPhone, and as the line that starts with <code>endpoint</code>, to copy and paste. Keep it to yourself: it leads to your Immich sign-in page.</p>
 </li>

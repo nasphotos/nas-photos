@@ -214,8 +214,8 @@ class ImmichMock:
 
 def ensure_test_image(arch):
     plat = DOCKER_PLATFORM[arch]
-    run("docker", "pull", "--platform", plat, "alpine:3")
-    return "alpine:3"
+    run("docker", "pull", "--platform", plat, "alpine:3.21")
+    return "alpine:3.21"
 
 
 def wait_for(fn, timeout=25, step=0.25):
@@ -288,16 +288,21 @@ def publish_release(srv, work_dir, ver, worker_bytes, dp_bytes, key_path,
 
 def start_companion(image, arch, name, state_dir, starter_path, signers_path,
                     base_url, target, auto_update="on", extra_docker_args=None,
-                    check_interval=2, settle=2, defer_retry=1, max_defer=30, probe_tries=8):
+                    check_interval=2, settle=2, defer_retry=1, max_defer=30, probe_tries=8,
+                    max_fails=1, retry_cooldown=1, cap_dac=True, state_mount=None):
     run("docker", "rm", "-f", name, check_rc=False)
     cmd = [
         "docker", "run", "-d",
         "--platform", DOCKER_PLATFORM[arch],
         "--name", name,
         "--cap-drop=ALL",
+    ]
+    if cap_dac:
+        cmd.append("--cap-add=DAC_OVERRIDE")
+    cmd.extend([
         "--security-opt=no-new-privileges:true",
         "--add-host=host.docker.internal:host-gateway",
-        "-v", f"{state_dir}:/state",
+        "-v", state_mount if state_mount else f"{state_dir}:/state",
         "-v", f"{starter_path}:/starter.sh:ro",
         "-v", f"{signers_path}:/signers:ro",
         "-e", f"TARGET={target}",
@@ -310,7 +315,9 @@ def start_companion(image, arch, name, state_dir, starter_path, signers_path,
         "-e", f"COMPANION_MAX_DEFER={max_defer}",
         "-e", f"COMPANION_SETTLE_SECONDS={settle}",
         "-e", f"COMPANION_PROBE_TRIES={probe_tries}",
-    ]
+        "-e", f"COMPANION_MAX_FAILS={max_fails}",
+        "-e", f"COMPANION_RETRY_COOLDOWN={retry_cooldown}",
+    ])
     if extra_docker_args:
         cmd.extend(extra_docker_args)
     cmd.extend([image, "/bin/sh", "/starter.sh"])
@@ -367,14 +374,14 @@ def run_suite_for_arch(arch, dp_bins):
               container_logs(cname))
 
         publish_release(srv, work, "1.0.1", worker_bytes, dp_bytes, k_prim)
-        ok = wait_for(lambda: read_file(os.path.join(state, "version")) == "1.0.1", timeout=30)
+        ok = wait_for(lambda: read_file(os.path.join(state, "version")) == "1.0.1", timeout=45)
         ep1 = endpoint_from_logs(cname)
         check(f"[{arch}] normal update v1.0.0 -> v1.0.1 keeps exact connect code",
               bool(ok) and same_node(ep1, ep0) and read_file(os.path.join(state, "secret")) == sec0,
               container_logs(cname))
 
         publish_release(srv, work, "1.0.2", worker_bytes, dp_bytes, k_spare)
-        ok = wait_for(lambda: read_file(os.path.join(state, "version")) == "1.0.2", timeout=30)
+        ok = wait_for(lambda: read_file(os.path.join(state, "version")) == "1.0.2", timeout=45)
         check(f"[{arch}] spare offline key signs v1.0.2 cleanly and keeps connect code",
               bool(ok) and same_node(endpoint_from_logs(cname), ep0) and read_file(os.path.join(state, "secret")) == sec0,
               container_logs(cname))
@@ -590,6 +597,7 @@ def run_suite_for_arch(arch, dp_bins):
             "--platform", DOCKER_PLATFORM[arch],
             "--name", cname,
             "--cap-drop=ALL",
+            "--cap-add=DAC_OVERRIDE",
             "--security-opt=no-new-privileges:true",
             "--add-host=host.docker.internal:host-gateway",
             "--tmpfs", "/state:rw,exec,size=25m",
@@ -617,15 +625,216 @@ def run_suite_for_arch(arch, dp_bins):
               container_logs(cname))
         stop_companion(cname)
 
-        # 19. Stock alpine:3 runtime apk add under --cap-drop=ALL + no-new-privileges boots v1.0.0 cleanly!
+        # 19. Stock alpine:3.21 runtime apk add under cap_drop=ALL + cap_add=DAC_OVERRIDE + no-new-privileges boots v1.0.0!
         state_stock = os.path.join(work, "s_stock")
         os.makedirs(state_stock)
         publish_release(srv, work, "1.0.0", worker_bytes, dp_bytes, k_prim)
-        run("docker", "pull", "--platform", DOCKER_PLATFORM[arch], "alpine:3", check_rc=False)
-        start_companion("alpine:3", arch, cname, state_stock, starter_path, signers_path, base_url, target)
+        start_companion("alpine:3.21", arch, cname, state_stock, starter_path, signers_path, base_url, target)
         ep_stock = wait_for(lambda: endpoint_from_logs(cname), timeout=45)
-        check(f"[{arch}] stock alpine:3 runtime apk add under cap_drop=ALL installs & boots v1.0.0",
+        check(f"[{arch}] stock alpine:3.21 runtime apk add under cap_drop=ALL+DAC_OVERRIDE installs & boots v1.0.0",
               bool(ep_stock) and read_file(os.path.join(state_stock, "version")) == "1.0.0",
+              container_logs(cname))
+        # C7: verify IROH_SECRET is NOT exported in starter (/proc/1/environ) or worker.sh env, only dumbpipe.
+        env_p1 = run("docker", "exec", cname, "/bin/sh", "-c", "tr '\\0' '\\n' < /proc/1/environ | grep -c '^IROH_SECRET=' || true", check_rc=False).stdout.strip()
+        env_dp = run("docker", "exec", cname, "/bin/sh", "-c", "dp=$(cat /tmp/companion-dp.pid 2>/dev/null); [ -n \"$dp\" ] && tr '\\0' '\\n' < /proc/$dp/environ | grep -c '^IROH_SECRET=' || echo 0", check_rc=False).stdout.strip()
+        check(f"[{arch}] C7: IROH_SECRET not exported in starter PID 1, passed only to dumbpipe",
+              env_p1 == "0" and env_dp == "1", f"pid1={env_p1} dp={env_dp}")
+        stop_companion(cname)
+
+        # 20. Point 18: real Linux ext4/volume owned by UID 1000:1000 mode 755 + secret 0600 + POSIX ACLs
+        vol = f"nasphotos-perm-test-{arch}-{os.getpid()}"
+        run("docker", "volume", "rm", "-f", vol, check_rc=False)
+        run("docker", "volume", "create", vol)
+        try:
+            # Seed the Linux volume with UID 1000:1000 mode 755, secret 0600, legacy dumbpipe, and POSIX ACLs.
+            run(
+                "docker", "run", "--rm", "--platform", DOCKER_PLATFORM[arch],
+                "-v", f"{vol}:/state",
+                "-v", f"{dp_bins[arch]}:/src-dp:ro",
+                image, "/bin/sh", "-c",
+                f'apk add -q --no-cache acl >/dev/null 2>&1 || true; '
+                f'printf "%s\\n" "{sec0}" > /state/secret && chmod 600 /state/secret && '
+                f'cp /src-dp /state/dumbpipe-0.40.2 && chmod 755 /state/dumbpipe-0.40.2 && '
+                f'chown -R 1000:1000 /state && chmod 755 /state && '
+                f'(setfacl -m u:1000:rwx /state 2>/dev/null || true)'
+            )
+            # 20a. Without DAC_OVERRIDE on 1000:1000 mode 755: logs clear one-line error (does not silently loop).
+            publish_release(srv, work, "1.0.0", worker_bytes, dp_bytes, k_prim)
+            start_companion(image, arch, cname, state_stock, starter_path, signers_path, base_url, target,
+                            cap_dac=False, state_mount=f"{vol}:/state")
+            ok_perm_err = wait_for(lambda: "Companion cannot write to /state" in container_logs(cname), timeout=20)
+            check(f"[{arch}] p18: real Linux 1000:1000 mode 755 without DAC_OVERRIDE logs clear one-line error",
+                  bool(ok_perm_err), container_logs(cname))
+            stop_companion(cname)
+            # 20b. With DAC_OVERRIDE (compose.yml): reads 1000:1000 0600 secret, preserves code, updates to v1.0.0!
+            start_companion(image, arch, cname, state_stock, starter_path, signers_path, base_url, target,
+                            cap_dac=True, state_mount=f"{vol}:/state")
+            ok_perm_up = wait_for(
+                lambda: run("docker", "exec", cname, "cat", "/state/version", check_rc=False).stdout.strip() == "1.0.0",
+                timeout=40
+            )
+            ep_perm = endpoint_from_logs(cname)
+            check(f"[{arch}] p18: real Linux 1000:1000 mode 755 + 0600 secret + ACLs with DAC_OVERRIDE upgrades cleanly",
+                  bool(ok_perm_up) and same_node(ep_perm, ep0), container_logs(cname))
+            stop_companion(cname)
+        finally:
+            run("docker", "volume", "rm", "-f", vol, check_rc=False)
+
+        # 21. Point 21: first release trial on legacy migration and on empty /state
+        # 21a. Legacy present + broken first release v1.0.0 -> starts legacy first, rejects broken v1.0.0, upgrades when v1.0.1 fixed!
+        state_p21a = os.path.join(work, "s_p21a")
+        os.makedirs(state_p21a)
+        open(os.path.join(state_p21a, "secret"), "w").write(sec0 + "\n")
+        os.chmod(os.path.join(state_p21a, "secret"), 0o600)
+        shutil.copy(dp_bins[arch], os.path.join(state_p21a, "dumbpipe-0.40.2"))
+        os.chmod(os.path.join(state_p21a, "dumbpipe-0.40.2"), 0o755)
+        publish_release(srv, work, "1.0.0", b"#!/bin/sh\nexit 1\n", dp_bytes, k_prim)
+        start_companion(image, arch, cname, state_p21a, starter_path, signers_path, base_url, target)
+        ok_p21a_rej = wait_for(lambda: "1.0.0" in read_file(os.path.join(state_p21a, "failed")), timeout=40)
+        ep_p21a = endpoint_from_logs(cname)
+        alive_p21a = run("docker", "inspect", "-f", "{{.State.Running}}", cname).stdout.strip() == "true"
+        publish_release(srv, work, "1.0.1", worker_bytes, dp_bytes, k_prim)
+        ok_p21a_fix = wait_for(lambda: read_file(os.path.join(state_p21a, "version")) == "1.0.1", timeout=35)
+        check(f"[{arch}] p21: legacy starts first, rejects broken v1.0.0, stays online, upgrades to v1.0.1",
+              bool(ok_p21a_rej) and alive_p21a and same_node(ep_p21a, ep0) and bool(ok_p21a_fix)
+              and same_node(endpoint_from_logs(cname), ep0),
+              container_logs(cname))
+        stop_companion(cname)
+
+        # 21b. Empty /state + broken first release v1.0.0 -> throw-away trial fails & logs, does NOT write current; fixed v1.0.1 installs!
+        state_p21b = os.path.join(work, "s_p21b")
+        os.makedirs(state_p21b)
+        publish_release(srv, work, "1.0.0", b"#!/bin/sh\nexit 1\n", dp_bytes, k_prim)
+        start_companion(image, arch, cname, state_p21b, starter_path, signers_path, base_url, target)
+        ok_p21b_rej = wait_for(lambda: "failed throw-away trial" in container_logs(cname), timeout=35)
+        no_cur = not os.path.exists(os.path.join(state_p21b, "current"))
+        publish_release(srv, work, "1.0.1", worker_bytes, dp_bytes, k_prim)
+        ok_p21b_fix = wait_for(lambda: read_file(os.path.join(state_p21b, "version")) == "1.0.1", timeout=35)
+        check(f"[{arch}] p21: empty /state trials first release, logs broken v1.0.0, installs fixed v1.0.1",
+              bool(ok_p21b_rej) and no_cur and bool(ok_p21b_fix), container_logs(cname))
+        stop_companion(cname)
+
+        # 22. Point 22: orderly stop during settle (0 blame), power cut during settle (retries after cooldown), genuinely broken (banned after 3)
+        state_p22 = os.path.join(work, "s_p22")
+        os.makedirs(state_p22)
+        publish_release(srv, work, "1.0.0", worker_bytes, dp_bytes, k_prim)
+        start_companion(image, arch, cname, state_p22, starter_path, signers_path, base_url, target,
+                        settle=6, max_fails=3, retry_cooldown=2)
+        wait_for(lambda: read_file(os.path.join(state_p22, "version")) == "1.0.0", timeout=30)
+        # 22a. Orderly docker stop while v1.0.1 is in settle window -> NOT marked failed, installs cleanly on restart!
+        publish_release(srv, work, "1.0.1", worker_bytes, dp_bytes, k_prim)
+        saw_trying = wait_for(lambda: os.path.exists(os.path.join(state_p22, "trying")), timeout=30)
+        run("docker", "stop", "-t", "5", cname, check_rc=False)
+        run("docker", "rm", "-f", cname, check_rc=False)
+        clean_after_stop = "1.0.1" not in read_file(os.path.join(state_p22, "failed")) and "1.0.1" not in read_file(os.path.join(state_p22, "attempts"))
+        start_companion(image, arch, cname, state_p22, starter_path, signers_path, base_url, target,
+                        settle=6, max_fails=3, retry_cooldown=2)
+        ok_22a = wait_for(lambda: read_file(os.path.join(state_p22, "version")) == "1.0.1", timeout=40)
+        check(f"[{arch}] p22: orderly stop during settle does not blame v1.0.1 and retries on restart",
+              bool(saw_trying) and clean_after_stop and bool(ok_22a), container_logs(cname))
+
+        # 22b. Power cut (SIGKILL) during settle window of v1.0.2 -> rolls back with attempt 1/3 (NOT banned!), retries after cooldown & succeeds!
+        publish_release(srv, work, "1.0.2", worker_bytes, dp_bytes, k_prim)
+        saw_try2 = wait_for(lambda: os.path.exists(os.path.join(state_p22, "trying")), timeout=30)
+        run("docker", "kill", "-s", "KILL", cname, check_rc=False)
+        run("docker", "rm", "-f", cname, check_rc=False)
+        start_companion(image, arch, cname, state_p22, starter_path, signers_path, base_url, target,
+                        settle=2, max_fails=3, retry_cooldown=2)
+        ok_22b_rb = wait_for(lambda: "rolling back to v1.0.1" in container_logs(cname), timeout=20)
+        ok_22b_retry = wait_for(lambda: read_file(os.path.join(state_p22, "version")) == "1.0.2", timeout=45)
+        check(f"[{arch}] p22: power cut (SIGKILL) during settle rolls back, retries after cooldown, and succeeds",
+              bool(saw_try2) and bool(ok_22b_rb) and bool(ok_22b_retry)
+              and "1.0.2" not in read_file(os.path.join(state_p22, "failed")),
+              container_logs(cname))
+
+        # 22c. Genuinely broken v1.0.3 -> fails 3 attempts across cooldown and IS permanently marked failed!
+        publish_release(srv, work, "1.0.3", b"#!/bin/sh\nexit 1\n", dp_bytes, k_prim)
+        ok_22c = wait_for(lambda: "1.0.3" in read_file(os.path.join(state_p22, "failed")), timeout=90)
+        check(f"[{arch}] p22: genuinely broken v1.0.3 banned permanently after 3 attempts",
+              bool(ok_22c) and read_file(os.path.join(state_p22, "version")) == "1.0.2",
+              container_logs(cname))
+        stop_companion(cname)
+
+        # 23. Point 23: post-settle rapid crash rollback (23a: newer broken -> rolls back to prev & bans newer; 23b: both fail -> stays on newer, bans neither)
+        state_p23 = os.path.join(work, "s_p23")
+        os.makedirs(state_p23)
+        publish_release(srv, work, "1.0.0", worker_bytes, dp_bytes, k_prim)
+        start_companion(image, arch, cname, state_p23, starter_path, signers_path, base_url, target,
+                        settle=2, max_fails=1, retry_cooldown=1,
+                        extra_docker_args=["-e", "COMPANION_CRASH_LIMIT=3", "-e", "COMPANION_CRASH_WINDOW=60"])
+        wait_for(lambda: read_file(os.path.join(state_p23, "version")) == "1.0.0", timeout=30)
+        sec23 = read_file(os.path.join(state_p23, "secret"))
+        # Worker that passes settle (2s), then crashes if /state/trigger-crash exists!
+        post_crash_worker = (
+            f'#!/bin/sh\n'
+            f'if [ "$IROH_SECRET" = "{sec23}" ] && [ -f /state/trigger-crash ]; then\n'
+            f'  (sleep 1; exit 1) &\n'
+            f'  exit 1\n'
+            f'fi\n'.encode()
+            + worker_bytes.replace(b"#!/bin/sh\n", b"")
+        )
+        publish_release(srv, work, "1.0.1", post_crash_worker, dp_bytes, k_prim)
+        wait_for(lambda: read_file(os.path.join(state_p23, "version")) == "1.0.1", timeout=35)
+        # Now trigger post-settle rapid crashes on v1.0.1 while v1.0.0 stays healthy!
+        open(os.path.join(state_p23, "trigger-crash"), "w").write("1\n")
+        # Kill current worker once so restarts hit trigger-crash rapidly
+        run("docker", "exec", cname, "/bin/sh", "-c", "pkill -f worker.sh || true", check_rc=False)
+        ok_23a = wait_for(lambda: read_file(os.path.join(state_p23, "version")) == "1.0.0"
+                          and "1.0.1" in read_file(os.path.join(state_p23, "failed")), timeout=45)
+        check(f"[{arch}] p23: 3 rapid post-settle crashes roll back to v1.0.0 and mark v1.0.1 failed",
+              bool(ok_23a), container_logs(cname))
+        os.remove(os.path.join(state_p23, "trigger-crash"))
+        stop_companion(cname)
+
+        # 23b. External cause: both prev (v1.0.2) and newer (v1.0.3) crash when /state/external-fail exists -> keeps v1.0.3, marks neither failed!
+        state_p23b = os.path.join(work, "s_p23b")
+        os.makedirs(state_p23b)
+        ext_worker = (
+            b'#!/bin/sh\nif [ -f /state/external-fail ]; then exit 1; fi\n'
+            + worker_bytes.replace(b"#!/bin/sh\n", b"")
+        )
+        publish_release(srv, work, "1.0.2", ext_worker, dp_bytes, k_prim)
+        start_companion(image, arch, cname, state_p23b, starter_path, signers_path, base_url, target,
+                        settle=2, max_fails=1, retry_cooldown=1,
+                        extra_docker_args=["-e", "COMPANION_CRASH_LIMIT=3", "-e", "COMPANION_CRASH_WINDOW=60"])
+        wait_for(lambda: read_file(os.path.join(state_p23b, "version")) == "1.0.2", timeout=30)
+        publish_release(srv, work, "1.0.3", ext_worker, dp_bytes, k_prim)
+        wait_for(lambda: read_file(os.path.join(state_p23b, "version")) == "1.0.3", timeout=35)
+        open(os.path.join(state_p23b, "external-fail"), "w").write("1\n")
+        run("docker", "exec", cname, "/bin/sh", "-c", "pkill -f worker.sh || true", check_rc=False)
+        ok_23b = wait_for(lambda: "also failed (external cause); keeping v1.0.3" in container_logs(cname), timeout=45)
+        failed_23b = read_file(os.path.join(state_p23b, "failed"))
+        check(f"[{arch}] p23: external failure breaking both versions stays on v1.0.3 and marks neither failed",
+              bool(ok_23b) and read_file(os.path.join(state_p23b, "current")) == "1.0.3"
+              and "1.0.2" not in failed_23b and "1.0.3" not in failed_23b,
+              container_logs(cname))
+        stop_companion(cname)
+
+        # 24. Security: symlink in tarball refused (unexpected archive contents)
+        state_sym = os.path.join(work, "s_sym")
+        os.makedirs(state_sym)
+        publish_release(srv, work, "1.0.0", worker_bytes, dp_bytes, k_prim)
+        start_companion(image, arch, cname, state_sym, starter_path, signers_path, base_url, target)
+        wait_for(lambda: read_file(os.path.join(state_sym, "version")) == "1.0.0", timeout=30)
+        # Craft a signed tarball with a symlink entry for worker.sh
+        sym_buf = io.BytesIO()
+        with tarfile.open(fileobj=sym_buf, mode="w:gz") as tf:
+            sinfo = tarfile.TarInfo(name="./worker.sh")
+            sinfo.type = tarfile.SYMTYPE
+            sinfo.linkname = "/etc/passwd"
+            tf.addfile(sinfo)
+            dinfo = tarfile.TarInfo(name="./dumbpipe")
+            dinfo.size = len(dp_bytes[arch])
+            dinfo.mode = 0o755
+            tf.addfile(dinfo, io.BytesIO(dp_bytes[arch]))
+        sym_data = sym_buf.getvalue()
+        publish_release(srv, work, "1.0.1", worker_bytes, dp_bytes, k_prim,
+                        tamper_tar=lambda _b: sym_data,
+                        tamper_size=len(sym_data),
+                        tamper_sha=hashlib.sha256(sym_data).hexdigest())
+        ok_sym = wait_for(lambda: "unexpected archive contents" in container_logs(cname), timeout=20)
+        check(f"[{arch}] security: symlink entry in release archive rejected",
+              bool(ok_sym) and read_file(os.path.join(state_sym, "version")) == "1.0.0",
               container_logs(cname))
         stop_companion(cname)
 

@@ -66,6 +66,7 @@ jobs:
           for f in index faq setup privacy; do test -s "site/$f.html"; done
           test -s site/style.css
           test -s site/reel.js
+          cmp -s companion/compose.yml site/compose.yml || { echo "site/compose.yml out of sync with companion/compose.yml"; exit 1; }
           # Every local image and page a page links to exists.
           missing=0
           for ref in $(grep -ho 'src="/[^"]*"\|href="/[^"]*"' site/*.html | sed 's/.*="\/\([^"?#]*\).*/\1/' | sort -u); do
@@ -102,7 +103,15 @@ jobs:
         run: |
           printf '%s\n' "$TAG" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' \
             || { echo "release tags look like v1.2.3"; exit 1; }
-          git -c gpg.format=ssh -c gpg.ssh.program=ssh-keygen -c gpg.ssh.allowedSignersFile=server/allowed-signers \
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          [ "$(git cat-file -t "refs/tags/$TAG")" = tag ] || { echo "$TAG is not an annotated, signed tag"; exit 1; }
+          [ "$(git cat-file tag "refs/tags/$TAG" | sed -n 's/^tag //p' | head -n 1)" = "$TAG" ] \
+            || { echo "tag object pushed as $TAG carries another name"; exit 1; }
+          # Verify against pinned release signer (not whatever an untrusted tag puts in server/allowed-signers).
+          cat > "$RUNNER_TEMP/pinned-signers" <<'SIGNERS'
+          release@nasphotos.app namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINyP0SrQ4otu1ZlfXXA7OHm8oxslL4gmif5fmLYWglWo
+          SIGNERS
+          git -c gpg.format=ssh -c gpg.ssh.program=ssh-keygen -c gpg.ssh.allowedSignersFile="$RUNNER_TEMP/pinned-signers" \
             verify-tag "$TAG"
           sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/relay/relay.py?ref=$GITHUB_SHA" --jq .content | base64 -d | sha256sum | cut -d' ' -f1)
           printf 'Commit: %s\nrelay.py SHA-256: %s\n' "$GITHUB_SHA" "$sha" > notes.txt

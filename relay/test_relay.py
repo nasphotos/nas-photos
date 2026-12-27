@@ -513,7 +513,7 @@ def main():
         # silent clients are let go after READ_TIMEOUT and service comes back.
         idle = [raw(b"") for _ in range(4)]
         time.sleep(0.3)
-        c = raw(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+        c = raw(b"POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
         reply = c.recv(4096)
         check("past the thread cap: 503 relay-busy", reply.startswith(b"HTTP/1.1 503") and b"relay-busy" in reply, reply[:80])
         c.close()
@@ -725,6 +725,42 @@ def main():
               FakeHandler("203.0.113.9", ["198.51.100.1"]).address() == "203.0.113.9")
         check("[S2] loopback peer reads last entry of last X-Forwarded-For header",
               FakeHandler("127.0.0.1", ["198.51.100.1", "198.51.100.2, 198.51.100.3"]).address() == "198.51.100.3")
+
+        # Security Area 4: PIPES.broke(..., mark_dead=True) puts the ticket into dead cooldown.
+        pipes_probe = R.Pipes()
+        try:
+            k_dead = R.ticket_key(TICKET)
+            pipes_probe.broke(k_dead, mark_dead=True)
+            check("security: broke(mark_dead=True) puts ticket in dead map",
+                  pipes_probe.dead.get(k_dead, 0) > time.monotonic(), pipes_probe.dead)
+        finally:
+            pipes_probe.close_all()
+
+        # Security Area 4: loopback GET /health still returns 200 even when all MAX_THREADS slots are full.
+        old_max = R.MAX_THREADS
+        R.MAX_THREADS = 1
+        sat_srv = R.Server(("127.0.0.1", 0), R.Handler)
+        sat_port = sat_srv.server_address[1]
+        sat_srv.slots.acquire(blocking=False)  # exhaust the single worker slot
+        sat_t = threading.Thread(target=sat_srv.serve_forever, daemon=True)
+        sat_t.start()
+        try:
+            c_h = socket.create_connection(("127.0.0.1", sat_port), timeout=2)
+            c_h.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            resp_h = c_h.recv(512)
+            c_h.close()
+            c_p = socket.create_connection(("127.0.0.1", sat_port), timeout=2)
+            c_p.sendall(b"POST /upload HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            resp_p = c_p.recv(512)
+            c_p.close()
+            check("security: loopback /health returns 200 under MAX_THREADS saturation while POST /upload gets 503",
+                  resp_h.startswith(b"HTTP/1.1 200") and b"ok\n" in resp_h and resp_p.startswith(b"HTTP/1.1 503"),
+                  (resp_h[:80], resp_p[:80]))
+        finally:
+            sat_srv.slots.release()
+            sat_srv.shutdown()
+            sat_srv.server_close()
+            R.MAX_THREADS = old_max
 
         # A NAS whose link answers nothing: told at once, whether asked to match or not.
         t0 = time.time()

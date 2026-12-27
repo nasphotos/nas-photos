@@ -23,6 +23,15 @@ Older versions of `compose.yml` (including the copy built into NAS Photos 1.0–
 - **QNAP (Container Station)**: Open **Container Station › Applications**, select `nasphotos-connect`, choose **Recreate** (or edit the YAML), replace the text with the new [`compose.yml`](compose.yml) while keeping the same `./state` volume path, and apply.
 - **Docker CLI / other NAS**: Replace `compose.yml` in the existing project directory (keeping `./state`), then run `docker compose up -d`.
 
+## Replacing your connect code
+
+Your connect code is derived from `./state/secret`. If you shared your connect code with someone who should no longer reach your NAS's sign-in page, or lost a device:
+
+1. Stop the `nasphotos-connect` container on your NAS.
+2. Delete `./state/secret` (leave the rest of `./state` in place).
+3. Start the container again. It creates a new key and prints a new connect code in the log. The old code stops working immediately.
+4. On each of your devices, sign out and sign back in with the new connect code (or scan a fresh sign-in code from one device you signed back in). Nothing on your NAS or in your Photos library is deleted, and your backup records stay intact.
+
 ## Turning automatic updates off
 
 Set `AUTO_UPDATE: "off"` under `environment:` in `compose.yml`. With automatic updates off, the starter still installs the initial signed release on first start and then stays on that version until you turn updates back on.

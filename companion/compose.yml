@@ -7,11 +7,13 @@ name: nasphotos-connect
 services:
   connect:
     container_name: nasphotos-connect
-    image: alpine:3
+    image: alpine:3.21
     network_mode: host
     restart: always
     cap_drop:
       - ALL
+    cap_add:
+      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
     volumes:
@@ -33,6 +35,10 @@ services:
         MAX_DEFER="$${COMPANION_MAX_DEFER:-86400}"
         SETTLE_SEC="$${COMPANION_SETTLE_SECONDS:-15}"
         PROBE_TRIES="$${COMPANION_PROBE_TRIES:-15}"
+        MAX_FAILS="$${COMPANION_MAX_FAILS:-3}"
+        RETRY_COOLDOWN="$${COMPANION_RETRY_COOLDOWN:-3600}"
+        CRASH_LIMIT="$${COMPANION_CRASH_LIMIT:-3}"
+        CRASH_WINDOW="$${COMPANION_CRASH_WINDOW:-300}"
         TARGET="$${TARGET:-127.0.0.1:2283}"
         AUTO_UPDATE="$${AUTO_UPDATE:-on}"
 
@@ -62,8 +68,14 @@ services:
           rm -f "$$f.part" 2>/dev/null || true
           return 1
         }
-        read_one() { [ -f "$$1" ] && head -n 1 "$$1" 2>/dev/null | tr -d '\r\n' || true; }
+        read_one() { [ -f "$$1" ] && [ ! -L "$$1" ] && head -n 1 "$$1" 2>/dev/null | tr -d '\r\n' || true; }
         is_semver() { printf '%s\n' "$$1" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'; }
+        read_ver() {
+          rv="$$(read_one "$$1")"
+          if [ -n "$$rv" ] && is_semver "$$rv"; then
+            printf '%s\n' "$$rv"
+          fi
+        }
         ver_gt() {
           # True if semver $$1 > semver $$2.
           [ -z "$$2" ] && return 0
@@ -97,39 +109,52 @@ services:
         mark_failed() {
           v="$$1"
           [ -z "$$v" ] && return 0
+          is_semver "$$v" || return 0
           if ! grep -qxF "$$v" /state/failed 2>/dev/null; then
             printf '%s\n' "$$v" >> /state/failed 2>/dev/null || true
           fi
         }
-        is_failed() { grep -qxF "$$1" /state/failed 2>/dev/null; }
-
-        # Keep existing secret untouched so the connect code never changes.
-        if [ ! -s /state/secret ]; then
-          (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /state/secret.part && mv /state/secret.part /state/secret)
-        fi
-        IROH_SECRET="$$(cat /state/secret)"
-        export IROH_SECRET
-
-        # Clean any half-written stage directory from an earlier crash or full disk.
-        rm -rf /state/.stage 2>/dev/null || true
-
-        # Crash / power-cut recovery: if an update was mid-switch, roll back before starting.
-        if [ -f /state/trying ]; then
-          read -r try_ver try_prev < /state/trying || { try_ver=""; try_prev=""; }
-          echo "Previous update v$$try_ver was interrupted; rolling back to v$${try_prev:-legacy}"
-          # Delete failed release first to free space in case /state is at ENOSPC.
-          [ -n "$$try_ver" ] && [ "$$try_ver" != "$$try_prev" ] && rm -rf "/state/releases/v$$try_ver" 2>/dev/null || true
-          [ -n "$$try_ver" ] && mark_failed "$$try_ver"
-          if [ -n "$$try_prev" ] && [ -x "/state/releases/v$$try_prev/worker.sh" ]; then
-            write_atomic /state/current "$$try_prev" || true
-            write_atomic /state/version "$$try_prev" || true
-          else
-            rm -f /state/current 2>/dev/null || true
+        is_failed() { [ -f /state/failed ] && [ ! -L /state/failed ] && grep -qxF "$$1" /state/failed 2>/dev/null; }
+        in_cooldown() {
+          ic_v="$$1"
+          [ -f /state/attempts ] && [ ! -L /state/attempts ] || return 1
+          ic_line="$$(awk -v v="$$ic_v" '$$1 == v { print $$2, $$3; exit }' /state/attempts 2>/dev/null || true)"
+          [ -n "$$ic_line" ] || return 1
+          ic_cnt="$${ic_line%% *}"
+          ic_ts="$${ic_line##* }"
+          case "$$ic_cnt" in ''|*[!0-9]*) return 1 ;; esac
+          case "$$ic_ts" in ''|*[!0-9]*) return 1 ;; esac
+          ic_now="$$(now_s)"
+          [ "$$ic_cnt" -gt 0 ] && [ $$((ic_now - ic_ts)) -lt "$$RETRY_COOLDOWN" ]
+        }
+        record_attempt() {
+          ra_v="$$1"
+          [ -n "$$ra_v" ] && is_semver "$$ra_v" || return 0
+          ra_now="$$(now_s)"
+          ra_cnt=0
+          if [ -f /state/attempts ] && [ ! -L /state/attempts ]; then
+            ra_prev="$$(awk -v v="$$ra_v" '$$1 == v { print $$2; exit }' /state/attempts 2>/dev/null || true)"
+            case "$$ra_prev" in ''|*[!0-9]*) ra_prev=0 ;; esac
+            ra_cnt="$$ra_prev"
           fi
-          rm -f /state/trying /state/deferred-since 2>/dev/null || true
-        fi
-
-        ensure_tools
+          ra_cnt=$$((ra_cnt + 1))
+          {
+            if [ -f /state/attempts ] && [ ! -L /state/attempts ]; then
+              awk -v v="$$ra_v" '$$1 != v { print }' /state/attempts 2>/dev/null || true
+            fi
+            printf '%s %s %s\n' "$$ra_v" "$$ra_cnt" "$$ra_now"
+          } > /state/attempts.part 2>/dev/null && mv -f /state/attempts.part /state/attempts 2>/dev/null || rm -f /state/attempts.part 2>/dev/null || true
+          if [ "$$ra_cnt" -ge "$$MAX_FAILS" ]; then
+            mark_failed "$$ra_v"
+          fi
+        }
+        clear_attempt() {
+          ca_v="$$1"
+          [ -f /state/attempts ] && [ ! -L /state/attempts ] || return 0
+          awk -v v="$$ca_v" '$$1 != v { print }' /state/attempts > /state/attempts.part 2>/dev/null \
+            && mv -f /state/attempts.part /state/attempts 2>/dev/null \
+            || rm -f /state/attempts.part 2>/dev/null || true
+        }
 
         WORK_PID=""
         SLEEP_PID=""
@@ -143,6 +168,58 @@ services:
           wait "$$SLEEP_PID" 2>/dev/null || true
           SLEEP_PID=""
         }
+
+        # Verify /state is writable early so permission problems log one clear message instead of looping.
+        STATE_WRITABLE=1
+        if ! ( : > "/state/.wtest-$$$$" && rm -f "/state/.wtest-$$$$" ) 2>/dev/null; then
+          STATE_WRITABLE=0
+          echo "Companion cannot write to /state (check folder permissions on your NAS for ./state)." >&2
+        fi
+
+        # Keep existing secret untouched so the connect code never changes. Never export it globally.
+        if [ -L /state/secret ]; then
+          echo "Companion refused symlink /state/secret." >&2
+          exit 1
+        fi
+        if [ ! -s /state/secret ]; then
+          if [ "$$STATE_WRITABLE" -ne 1 ]; then
+            echo "Companion cannot create /state/secret because /state is not writable." >&2
+            while [ "$$STOP" -eq 0 ]; do sleep_interruptible 60; done
+            exit 1
+          fi
+          (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /state/secret.part && mv /state/secret.part /state/secret)
+        fi
+        if ! SECRET_KEY="$$(cat /state/secret 2>/dev/null)" || [ -z "$$SECRET_KEY" ]; then
+          echo "Companion cannot read /state/secret (check file permissions on your NAS for ./state/secret)." >&2
+          while [ "$$STOP" -eq 0 ]; do sleep_interruptible 60; done
+          exit 1
+        fi
+
+        if [ "$$STATE_WRITABLE" -eq 1 ]; then
+          # Clean any half-written stage directory from an earlier crash or full disk.
+          rm -rf /state/.stage 2>/dev/null || true
+
+          # Crash / power-cut recovery: if an update was mid-switch, roll back and count the attempt
+          # (permanent ban only after MAX_FAILS tries, so a single power cut never locks out a good release).
+          if [ -f /state/trying ] && [ ! -L /state/trying ]; then
+            read -r try_ver try_prev < /state/trying || { try_ver=""; try_prev=""; }
+            is_semver "$$try_ver" || try_ver=""
+            is_semver "$$try_prev" || try_prev=""
+            echo "Previous update v$${try_ver:-unknown} was interrupted; rolling back to v$${try_prev:-legacy}"
+            # Delete failed release first to free space in case /state is at ENOSPC.
+            [ -n "$$try_ver" ] && [ "$$try_ver" != "$$try_prev" ] && rm -rf "/state/releases/v$$try_ver" 2>/dev/null || true
+            [ -n "$$try_ver" ] && record_attempt "$$try_ver"
+            if [ -n "$$try_prev" ] && [ -x "/state/releases/v$$try_prev/worker.sh" ]; then
+              write_atomic /state/current "$$try_prev" || true
+              write_atomic /state/version "$$try_prev" || true
+            else
+              rm -f /state/current 2>/dev/null || true
+            fi
+            rm -f /state/trying /state/deferred-since 2>/dev/null || true
+          fi
+        fi
+
+        ensure_tools
 
         stop_proc_and_dp() {
           sp_wpid="$$1"; sp_pfile="$$2"
@@ -180,7 +257,7 @@ services:
             dp=""
             trap '[ -n "$$dp" ] && kill -TERM "$$dp" 2>/dev/null || true; [ -n "$$dp" ] && wait "$$dp" 2>/dev/null || true; rm -f /tmp/legacy-tunnel.fifo "$$PID_FILE"; exit 0' TERM INT
             echo "NAS Photos companion (legacy dumbpipe-0.40.2)"
-            /state/dumbpipe-0.40.2 listen-tcp --host "$$TARGET" > /tmp/legacy-tunnel.fifo 2>&1 &
+            IROH_SECRET="$$SECRET_KEY" /state/dumbpipe-0.40.2 listen-tcp --host "$$TARGET" > /tmp/legacy-tunnel.fifo 2>&1 &
             dp=$$!
             printf '%s\n' "$$dp" > "$$PID_FILE.part" && mv -f "$$PID_FILE.part" "$$PID_FILE"
             shown=""
@@ -208,10 +285,10 @@ services:
         }
 
         start_current() {
-          sc_cur="$$(read_one /state/current)"
+          sc_cur="$$(read_ver /state/current)"
           rm -f "$$PID_FILE" "$$EP_FILE" 2>/dev/null || true
           if [ -n "$$sc_cur" ] && [ -x "/state/releases/v$$sc_cur/worker.sh" ] && [ -x "/state/releases/v$$sc_cur/dumbpipe" ]; then
-            sh "/state/releases/v$$sc_cur/worker.sh" "$$sc_cur" "$$TARGET" "$$PID_FILE" "$$EP_FILE" &
+            IROH_SECRET="$$SECRET_KEY" sh "/state/releases/v$$sc_cur/worker.sh" "$$sc_cur" "$$TARGET" "$$PID_FILE" "$$EP_FILE" &
             WORK_PID=$$!
             return 0
           fi
@@ -223,7 +300,7 @@ services:
         }
 
         current_bin() {
-          cb_cur="$$(read_one /state/current)"
+          cb_cur="$$(read_ver /state/current)"
           if [ -n "$$cb_cur" ] && [ -x "/state/releases/v$$cb_cur/dumbpipe" ]; then
             printf '%s\n' "/state/releases/v$$cb_cur/dumbpipe"
           elif [ -x /state/dumbpipe-0.40.2 ]; then
@@ -235,6 +312,7 @@ services:
           f="$$1"; max="$$2"; pid="$$3"
           i=0
           while [ "$$i" -lt "$$max" ]; do
+            [ "$$STOP" -ne 0 ] && return 1
             [ -n "$$pid" ] && ! kill -0 "$$pid" 2>/dev/null && return 1
             ep="$$(read_one "$$f")"
             [ -n "$$ep" ] && { printf '%s\n' "$$ep"; return 0; }
@@ -248,12 +326,12 @@ services:
           bin="$$1"; ep="$$2"
           [ -x "$$bin" ] && [ -n "$$ep" ] || return 1
           port=$$((32000 + ($$(rand_u16) % 25000)))
-          env -u IROH_SECRET "$$bin" connect-tcp --addr "127.0.0.1:$$port" "$$ep" >/dev/null 2>&1 &
+          "$$bin" connect-tcp --addr "127.0.0.1:$$port" "$$ep" >/dev/null 2>&1 &
           cpid=$$!
           ok=1
           i=0
           while [ "$$i" -lt "$$PROBE_TRIES" ]; do
-            if ! kill -0 "$$cpid" 2>/dev/null; then break; fi
+            if [ "$$STOP" -ne 0 ] || ! kill -0 "$$cpid" 2>/dev/null; then break; fi
             if wget -q -T 3 -O - "http://127.0.0.1:$$port/api/server/ping" 2>/dev/null | grep -q pong; then
               ok=0
               break
@@ -287,9 +365,10 @@ services:
           return 1
         }
 
-        # Downloads, verifies signature + fields + checksum, extracts to /state/releases/vVER.
+        # Downloads, verifies signature + fields + checksum + archive entries, extracts to /state/releases/vVER.
         # Prints VER on stdout and returns 0 when a newer verified version is ready on disk.
         fetch_verified() {
+          [ "$$STATE_WRITABLE" -eq 1 ] || return 1
           ensure_tools
           command -v ssh-keygen >/dev/null 2>&1 || return 1
           rm -rf /state/.stage 2>/dev/null || true
@@ -332,9 +411,9 @@ services:
           [ "$$m_size" -gt 0 ] && [ "$$m_size" -le 104857600 ] || { rm -rf "$$st" 2>/dev/null || true; return 1; }
           printf '%s\n' "$$m_sha" | grep -Eqx '[0-9a-f]{64}' || { rm -rf "$$st" 2>/dev/null || true; return 1; }
 
-          cur="$$(read_one /state/current)"
-          seen="$$(read_one /state/seen)"
-          if is_failed "$$m_ver"; then
+          cur="$$(read_ver /state/current)"
+          seen="$$(read_ver /state/seen)"
+          if is_failed "$$m_ver" || in_cooldown "$$m_ver"; then
             rm -rf "$$st" 2>/dev/null || true
             return 1
           fi
@@ -370,14 +449,27 @@ services:
             rm -rf "$$st" 2>/dev/null || true
             return 1
           fi
-          # Verify archive entries contain no path traversal or unexpected paths.
+          # Verify archive entries contain only regular files/root dir and exact allowlisted names.
           bad_entry=0
-          for e in $$(tar tzf "$$st/pkg.tgz" 2>/dev/null); do
-            case "$$e" in
-              ./|worker.sh|./worker.sh|dumbpipe|./dumbpipe) ;;
-              *) bad_entry=1; break ;;
-            esac
-          done
+          if ! tar tzf "$$st/pkg.tgz" > "$$st/names.txt" 2>/dev/null || ! tar tvzf "$$st/pkg.tgz" > "$$st/modes.txt" 2>/dev/null; then
+            bad_entry=1
+          fi
+          if [ "$$bad_entry" -eq 0 ]; then
+            while IFS= read -r e; do
+              case "$$e" in
+                .|./|worker.sh|./worker.sh|dumbpipe|./dumbpipe) ;;
+                *) bad_entry=1; break ;;
+              esac
+            done < "$$st/names.txt"
+          fi
+          if [ "$$bad_entry" -eq 0 ]; then
+            while IFS= read -r line; do
+              case "$$line" in
+                -*|d*) ;;
+                *) bad_entry=1; break ;;
+              esac
+            done < "$$st/modes.txt"
+          fi
           if [ "$$bad_entry" -ne 0 ]; then
             echo "Companion update refused: unexpected archive contents" >&2
             rm -rf "$$st" 2>/dev/null || true
@@ -401,8 +493,12 @@ services:
           return 0
         }
 
+        # Trials a release under a throw-away key. When require_immich=1, also verifies /api/server/ping
+        # through the tunnel; when 0 (first install on empty /state), verifies startup + endpoint + live
+        # ping if Immich is already reachable on TARGET.
         probe_new_release() {
           ver="$$1"
+          req_immich="$${2:-1}"
           nbin="/state/releases/v$$ver/dumbpipe"
           nwrk="/state/releases/v$$ver/worker.sh"
           [ -x "$$nbin" ] && [ -x "$$nwrk" ] || return 1
@@ -414,8 +510,22 @@ services:
           twrk=$$!
           ok=1
           if tep="$$(wait_endpoint "$$tep_file" "$$PROBE_TRIES" "$$twrk")"; then
-            if probe_endpoint "$$nbin" "$$tep"; then
-              ok=0
+            if [ "$$req_immich" -eq 1 ]; then
+              if probe_endpoint "$$nbin" "$$tep"; then
+                ok=0
+              fi
+            else
+              if wget -q -T 2 -O - "http://$$TARGET/api/server/ping" 2>/dev/null | grep -q pong; then
+                if probe_endpoint "$$nbin" "$$tep"; then
+                  ok=0
+                fi
+              else
+                # Immich not running yet on fresh NAS setup: confirm worker stays alive briefly.
+                sleep_interruptible 2
+                if [ "$$STOP" -eq 0 ] && kill -0 "$$twrk" 2>/dev/null; then
+                  ok=0
+                fi
+              fi
             fi
           fi
           stop_proc_and_dp "$$twrk" "$$tpid_file"
@@ -433,13 +543,32 @@ services:
           done
         }
 
+        watch_settle() {
+          ws_s=0
+          while [ "$$ws_s" -lt "$$SETTLE_SEC" ]; do
+            [ "$$STOP" -ne 0 ] && return 2
+            if ! kill -0 "$$WORK_PID" 2>/dev/null; then return 1; fi
+            sleep_interruptible 1
+            ws_s=$$((ws_s + 1))
+          done
+          [ "$$STOP" -ne 0 ] && return 2
+          return 0
+        }
+
         apply_update() {
           au_ver="$$1"
-          au_prev="$$(read_one /state/current)"
-          # First install (nothing running yet): activate straight away.
+          au_prev="$$(read_ver /state/current)"
+          # First install on an empty /state (nothing running yet): trial with a throw-away key first!
           if [ -z "$$WORK_PID" ]; then
+            if ! probe_new_release "$$au_ver" 0; then
+              echo "Companion first release v$$au_ver failed throw-away trial; refusing to activate" >&2
+              record_attempt "$$au_ver"
+              rm -rf "/state/releases/v$$au_ver" 2>/dev/null || true
+              return 1
+            fi
             write_atomic /state/current "$$au_ver" || return 1
             write_atomic /state/version "$$au_ver" || true
+            clear_attempt "$$au_ver"
             rm -f /state/deferred-since 2>/dev/null || true
             echo "Installed NAS Photos companion v$$au_ver"
             return 0
@@ -469,9 +598,9 @@ services:
           fi
 
           # Probe the NEW release under a throw-away key before touching the live tunnel.
-          if ! probe_new_release "$$au_ver"; then
+          if ! probe_new_release "$$au_ver" 1; then
             echo "Companion v$$au_ver failed throw-away probe; keeping v$${au_prev:-legacy}"
-            mark_failed "$$au_ver"
+            record_attempt "$$au_ver"
             rm -rf "/state/releases/v$$au_ver" /state/deferred-since 2>/dev/null || true
             return 1
           fi
@@ -499,7 +628,7 @@ services:
           if ! start_current; then
             echo "Companion v$$au_ver failed to start; rolling back"
             rm -rf "/state/releases/v$$au_ver" 2>/dev/null || true
-            mark_failed "$$au_ver"
+            record_attempt "$$au_ver"
             if [ -n "$$au_prev" ]; then write_atomic /state/current "$$au_prev" || true; else rm -f /state/current; fi
             rm -f /state/trying /state/deferred-since
             start_current || true
@@ -509,20 +638,20 @@ services:
           au_live_ok=0
           if au_live_ep="$$(wait_endpoint "$$EP_FILE" "$$PROBE_TRIES" "$$WORK_PID")"; then
             if probe_endpoint "/state/releases/v$$au_ver/dumbpipe" "$$au_live_ep"; then
-              # Watch the new tunnel stay alive through the settle window.
-              au_s=0
-              au_live_ok=1
-              while [ "$$au_s" -lt "$$SETTLE_SEC" ]; do
-                if [ "$$STOP" -ne 0 ]; then break; fi
-                if ! kill -0 "$$WORK_PID" 2>/dev/null; then au_live_ok=0; break; fi
-                sleep_interruptible 1
-                au_s=$$((au_s + 1))
-              done
+              set +e
+              watch_settle
+              ws_rc=$$?
+              set -e
+              if [ "$$ws_rc" -eq 0 ]; then
+                au_live_ok=1
+              fi
             fi
           fi
 
           if [ "$$STOP" -ne 0 ]; then
-            # Stopping during settle: leave /state/trying so next boot checks or rolls back cleanly.
+            # Orderly stop during settle: restore previous version cleanly without counting as a failure.
+            if [ -n "$$au_prev" ]; then write_atomic /state/current "$$au_prev" || true; else rm -f /state/current; fi
+            rm -f /state/trying 2>/dev/null || true
             return 0
           fi
 
@@ -531,7 +660,7 @@ services:
             stop_worker
             # Free space from failed release before writing /state/current in case /state is full.
             rm -rf "/state/releases/v$$au_ver" 2>/dev/null || true
-            mark_failed "$$au_ver"
+            record_attempt "$$au_ver"
             if [ -n "$$au_prev" ]; then write_atomic /state/current "$$au_prev" || true; else rm -f /state/current; fi
             rm -f /state/trying /state/deferred-since
             start_current || true
@@ -539,38 +668,66 @@ services:
           fi
 
           write_atomic /state/version "$$au_ver" || true
+          clear_attempt "$$au_ver"
           rm -f /state/trying /state/deferred-since 2>/dev/null || true
           prune_releases "$$au_ver" "$$au_prev"
+          CRASH_TIMES=""
           echo "Updated NAS Photos companion to v$$au_ver"
           return 0
         }
 
-        # Initial bootstrap: even with AUTO_UPDATE=off, install the first version when none is installed.
-        if [ -z "$$(read_one /state/current)" ]; then
-          if first_ver="$$(fetch_verified)"; then
-            apply_update "$$first_ver" || true
-            write_atomic /state/last-check "$$(now_s)" || true
-          fi
-        fi
+        CRASH_TIMES=""
+        PENDING_VER=""
+        NEXT_DEFER=0
 
-        # Start whichever version is ready (or legacy dumbpipe-0.40.2 if offline during migration).
+        # Startup:
+        # 1. If a signed release is already installed OR legacy dumbpipe-0.40.2 is present, start it FIRST
+        #    so the NAS is reachable immediately and any first upgrade goes through full trial + rollback.
+        # 2. Only when /state has nothing runnable yet, trial and install the first release.
         if ! start_current; then
-          echo "Waiting for internet to install the NAS Photos companion..."
-          while [ "$$STOP" -eq 0 ]; do
-            sleep_interruptible 5
-            [ "$$STOP" -ne 0 ] && break
-            if first_ver="$$(fetch_verified)"; then
-              if apply_update "$$first_ver" && start_current; then
-                write_atomic /state/last-check "$$(now_s)" || true
-                break
-              fi
+          if [ "$$STATE_WRITABLE" -ne 1 ]; then
+            echo "Companion has no installed version and cannot write to /state." >&2
+            while [ "$$STOP" -eq 0 ]; do sleep_interruptible 60; done
+            exit 1
+          fi
+          if first_ver="$$(fetch_verified)"; then
+            if apply_update "$$first_ver" && start_current; then
+              write_atomic /state/last-check "$$(now_s)" || true
             fi
-          done
+          fi
+          if [ -z "$$WORK_PID" ] && [ "$$STOP" -eq 0 ]; then
+            echo "Waiting for internet or a working companion release..."
+            while [ "$$STOP" -eq 0 ]; do
+              sleep_interruptible 5
+              [ "$$STOP" -ne 0 ] && break
+              if first_ver="$$(fetch_verified)"; then
+                if apply_update "$$first_ver" && start_current; then
+                  write_atomic /state/last-check "$$(now_s)" || true
+                  break
+                fi
+              fi
+            done
+          fi
+        elif [ -z "$$(read_ver /state/current)" ] && [ "$$STATE_WRITABLE" -eq 1 ]; then
+          # Running legacy dumbpipe-0.40.2: wait briefly for its endpoint, then upgrade through normal apply_update.
+          if wait_endpoint "$$EP_FILE" "$$PROBE_TRIES" "$$WORK_PID" >/dev/null; then
+            if first_ver="$$(fetch_verified)"; then
+              set +e
+              apply_update "$$first_ver"
+              arc=$$?
+              set -e
+              if [ "$$arc" -eq 2 ]; then
+                PENDING_VER="$$first_ver"
+                NEXT_DEFER=$$(( $$(now_s) + DEFER_RETRY ))
+              fi
+              write_atomic /state/last-check "$$(now_s)" || true
+            fi
+          fi
         fi
 
         next_check_at() {
           last="$$(read_one /state/last-check)"
-          case "$$last" in ''|*[!0-9]*) last="$$(now_s)"; write_atomic /state/last-check "$$last" || true ;; esac
+          case "$$last" in ''|*[!0-9]*) last="$$(now_s)"; [ "$$STATE_WRITABLE" -eq 1 ] && write_atomic /state/last-check "$$last" || true ;; esac
           jitter=0
           if [ "$$JITTER_MAX" -gt 0 ]; then
             jitter=$$(( $$(rand_u16) % JITTER_MAX ))
@@ -578,14 +735,71 @@ services:
           printf '%s\n' $$((last + CHECK_EVERY + jitter))
         }
         NEXT_CHECK="$$(next_check_at)"
-        PENDING_VER=""
-        NEXT_DEFER=0
+
+        try_crash_rollback() {
+          tcr_cur="$$(read_ver /state/current)"
+          [ -n "$$tcr_cur" ] && [ "$$STATE_WRITABLE" -eq 1 ] || return 1
+          tcr_prev="$$(read_ver /state/prev)"
+          if [ -n "$$tcr_prev" ] && [ "$$tcr_prev" != "$$tcr_cur" ] && [ -x "/state/releases/v$$tcr_prev/worker.sh" ] && [ -x "/state/releases/v$$tcr_prev/dumbpipe" ]; then
+            tcr_has_prev=1
+          elif [ -x /state/dumbpipe-0.40.2 ]; then
+            tcr_prev=""
+            tcr_has_prev=1
+          else
+            return 1
+          fi
+          echo "Companion v$$tcr_cur crashed repeatedly; testing fallback v$${tcr_prev:-legacy}"
+          if [ -n "$$tcr_prev" ]; then write_atomic /state/current "$$tcr_prev" || return 1; else rm -f /state/current; fi
+          if ! start_current; then
+            write_atomic /state/current "$$tcr_cur" || true
+            return 1
+          fi
+          tcr_ok=0
+          if wait_endpoint "$$EP_FILE" "$$PROBE_TRIES" "$$WORK_PID" >/dev/null; then
+            set +e
+            watch_settle
+            tcr_wrc=$$?
+            set -e
+            if [ "$$tcr_wrc" -eq 0 ]; then tcr_ok=1; fi
+          fi
+          [ "$$STOP" -ne 0 ] && return 0
+          if [ "$$tcr_ok" -eq 1 ]; then
+            echo "Rolled back to v$${tcr_prev:-legacy} and marked v$$tcr_cur failed"
+            mark_failed "$$tcr_cur"
+            rm -rf "/state/releases/v$$tcr_cur" 2>/dev/null || true
+            if [ -n "$$tcr_prev" ]; then write_atomic /state/version "$$tcr_prev" || true; fi
+            CRASH_TIMES=""
+            return 0
+          fi
+          # Fallback also failed (external cause): stay on newer, mark neither failed, and back off.
+          echo "Fallback v$${tcr_prev:-legacy} also failed (external cause); keeping v$$tcr_cur and backing off"
+          stop_worker
+          write_atomic /state/current "$$tcr_cur" || true
+          CRASH_TIMES=""
+          sleep_interruptible 10
+          [ "$$STOP" -ne 0 ] && return 0
+          start_current || true
+          return 0
+        }
 
         while [ "$$STOP" -eq 0 ]; do
           if [ -n "$$WORK_PID" ] && ! kill -0 "$$WORK_PID" 2>/dev/null; then
             wait "$$WORK_PID" 2>/dev/null || true
             WORK_PID=""
             [ "$$STOP" -ne 0 ] && break
+            c_now="$$(now_s)"
+            new_times=""
+            c_cnt=0
+            for t in $$CRASH_TIMES "$$c_now"; do
+              if [ $$((c_now - t)) -le "$$CRASH_WINDOW" ]; then
+                new_times="$${new_times:+$${new_times} }$$t"
+                c_cnt=$$((c_cnt + 1))
+              fi
+            done
+            CRASH_TIMES="$$new_times"
+            if [ "$$c_cnt" -ge "$$CRASH_LIMIT" ] && try_crash_rollback; then
+              continue
+            fi
             echo "Companion tunnel exited; restarting..."
             sleep_interruptible 2
             [ "$$STOP" -ne 0 ] && break
@@ -605,7 +819,7 @@ services:
               PENDING_VER=""
               NEXT_DEFER=0
             fi
-          elif [ -z "$$(read_one /state/current)" ] || ! auto_is_off; then
+          elif [ "$$STATE_WRITABLE" -eq 1 ] && { [ -z "$$(read_ver /state/current)" ] || ! auto_is_off; }; then
             if [ "$$now" -ge "$$NEXT_CHECK" ]; then
               write_atomic /state/last-check "$$now" || true
               if cand="$$(fetch_verified)"; then

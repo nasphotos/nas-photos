@@ -69,6 +69,9 @@
 <p>Yes. Open it in NAS Photos and choose Copy to iPhone in the ⋯ menu. It comes back with its date, place and favorite mark.</p></details>
 
 <h2>When something does not work</h2>
+<details id="replace-code"><summary>How do I replace my connect code or reinstall the companion?</summary>
+<p>Your connect code comes from the key file <code>./state/secret</code> on your NAS. To keep the same code when updating or reinstalling the companion, keep your existing <code>./state</code> folder. To replace the code (for example if you lost a device or shared the code), stop the <code>nasphotos-connect</code> container, delete <code>./state/secret</code>, and start it again. The old code stops working at once, and the container prints a new code in its log.</p>
+<p>When the companion has a new code, Enter Connect Code cannot prove it reaches the same NAS, so sign out on each device and sign in again with the new code. Your photos and backup history stay intact.</p></details>
 <details><summary>The app can't reach my NAS.</summary>
 <p>Check that the NAS is on and your iPhone is online. If you signed in with a home address, you need to be on your home network, or connected to it through a VPN; a connect code works from anywhere. If you use a connect code, check that the companion container is running on the NAS.</p></details>
 <details id="update-immich"><summary>How do I update Immich?</summary>

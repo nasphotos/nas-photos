@@ -1,12 +1,20 @@
 {
 	email support@__DOMAIN__
+	servers {
+		timeouts {
+			read_header 10s
+		}
+	}
 }
 
 upload.__DOMAIN__ {
 	request_body {
 		max_size 20GB
 	}
-	header Strict-Transport-Security "max-age=31536000"
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+	}
 	reverse_proxy 127.0.0.1:8080 {
 		flush_interval -1
 		transport http {
@@ -20,7 +28,14 @@ upload.__DOMAIN__ {
 }
 
 __DOMAIN__, www.__DOMAIN__ {
-	header Strict-Transport-Security "max-age=31536000"
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Content-Security-Policy "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+	}
 	# What the last automatic deploy did (server/deploy.sh); outside the site, so a site swap keeps it.
 	handle /deploy.json {
 		root * /var/lib/nasphotos/public

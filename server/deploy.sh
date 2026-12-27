@@ -203,14 +203,78 @@ PY
 
   tag=""
   if [ -n "$candidates" ]; then
-    for cand in $candidates; do
-      code=$(curl -sS -o "$work/rel.json" -w '%{http_code}' --connect-timeout 15 --max-time 60 \
-        -H "Accept: application/vnd.github+json" "$API/releases/tags/$cand" || echo 000)
-      if [ "$code" = 404 ]; then
-        continue
+    # Query published releases first so pushing >MAX_RELEASE_PROBES unreleased higher v* tags cannot starve a real release.
+    page=1
+    while [ "$page" -le 5 ] && [ -z "$tag" ]; do
+      code=$(curl -sS -o "$work/rels.json" -w '%{http_code}' --connect-timeout 15 --max-time 60 \
+        -H "Accept: application/vnd.github+json" "$API/releases?per_page=100&page=$page" || echo 000)
+      if [ "$code" != 200 ]; then
+        break
       fi
-      [ "$code" = 200 ] || later "GitHub answered $code for release $cand"
-      published=$(python3 - "$work/rel.json" "$cand" <<'PY'
+      pick=$(python3 - "$work/rels.json" "$work/tags.txt" "$STATE/given-up" "$current" "$hold" <<'PY'
+import json, re, sys
+pat = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+ver = lambda t: tuple(int(x) for x in t[1:].split("."))
+try:
+    rels = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("ERR"); sys.exit()
+if not isinstance(rels, list):
+    print("ERR"); sys.exit()
+try:
+    given_up = set(open(sys.argv[3], encoding="utf-8").read().split())
+except OSError:
+    given_up = set()
+remote = set()
+for line in open(sys.argv[2], encoding="utf-8"):
+    parts = line.strip().split("\t")
+    if len(parts) == 2 and parts[1].startswith("refs/tags/"):
+        t = parts[1][len("refs/tags/"):]
+        if t.endswith("^{}"): t = t[:-3]
+        remote.add(t)
+cur, hold = sys.argv[4], sys.argv[5]
+floor = None
+for s in (cur, hold):
+    if pat.fullmatch(s):
+        v = ver(s)
+        if floor is None or v > floor:
+            floor = v
+best = None
+for r in rels:
+    if not isinstance(r, dict) or r.get("draft") or r.get("prerelease"):
+        continue
+    t = r.get("tag_name")
+    if not isinstance(t, str) or not pat.fullmatch(t) or t in given_up or t not in remote:
+        continue
+    if floor is not None and ver(t) <= floor:
+        continue
+    if best is None or ver(t) > ver(best):
+        best = t
+if best:
+    print("TAG:" + best)
+elif len(rels) < 100:
+    print("DONE")
+else:
+    print("MORE")
+PY
+      )
+      case "$pick" in
+        TAG:*) tag="${pick#TAG:}" ;;
+        DONE|ERR) break ;;
+        MORE) page=$((page + 1)) ;;
+      esac
+    done
+
+    # Fallback: probe the top MAX_RELEASE_PROBES newest v* tags directly (in case >500 companion-* releases precede v*).
+    if [ -z "$tag" ]; then
+      for cand in $candidates; do
+        code=$(curl -sS -o "$work/rel.json" -w '%{http_code}' --connect-timeout 15 --max-time 60 \
+          -H "Accept: application/vnd.github+json" "$API/releases/tags/$cand" || echo 000)
+        if [ "$code" = 404 ]; then
+          continue
+        fi
+        [ "$code" = 200 ] || later "GitHub answered $code for release $cand"
+        published=$(python3 - "$work/rel.json" "$cand" <<'PY'
 import json, sys
 try:
     r = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -221,12 +285,13 @@ if isinstance(r, dict) and r.get("tag_name") == sys.argv[2] and not r.get("draft
 else:
     print("no")
 PY
-      )
-      if [ "$published" = yes ]; then
-        tag=$cand
-        break
-      fi
-    done
+        )
+        if [ "$published" = yes ]; then
+          tag=$cand
+          break
+        fi
+      done
+    fi
   fi
 
   [ -n "$tag" ] || { echo "no newer release"; exit 0; }

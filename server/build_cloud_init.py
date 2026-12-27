@@ -37,6 +37,8 @@ write_files:
 
 FOOTER = """runcmd:
   - mkdir -p /home/relay /etc/nasphotos /var/lib/nasphotos/public && chown relay /home/relay
+  - mkdir -p /etc/systemd/journald.conf.d && printf '[Journal]\\nMaxRetentionSec=7day\\nSystemMaxUse=200M\\n' > /etc/systemd/journald.conf.d/10-nasphotos.conf && systemctl restart systemd-journald || true
+  - grep -q 'hidepid=' /etc/fstab || printf 'proc /proc proc defaults,hidepid=2 0 0\\n' >> /etc/fstab && mount -o remount,hidepid=2 /proc || true
   - curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
   - curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt -o /etc/apt/sources.list.d/caddy-stable.list
   - apt-get update && apt-get install -y caddy

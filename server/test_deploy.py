@@ -257,6 +257,13 @@ def main():
         c14 = commit(); tag("v1.2.1"); API.runs[c14] = "success"; API.releases = ["v1.2.1"] + API.releases
         r = deploy()
         check("60 companion tags do not crowd out website v1.2.1 release", r.returncode == 0 and st("deployed") == "v1.2.1", out(r))
+
+        # Pushing >MAX_RELEASE_PROBES unreleased higher v* tags cannot starve a real signed release.
+        for i in range(1, 9):
+            run(*g, "tag", f"v98.0.{i}", cwd=repo)
+        c15 = commit(); tag("v1.2.2"); API.runs[c15] = "success"; API.releases = ["v1.2.2"] + API.releases
+        r = deploy()
+        check("8 unreleased higher v* tags do not starve real release v1.2.2", r.returncode == 0 and st("deployed") == "v1.2.2", out(r))
     finally:
         srv.shutdown(); shutil.rmtree(t, ignore_errors=True)
     print(f"{passed} of {passed + failed} passed")

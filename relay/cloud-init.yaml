@@ -1,0 +1,67 @@
+#cloud-config
+package_update: true
+packages: [python3, curl, git, ufw, debian-keyring, debian-archive-keyring, apt-transport-https, gnupg]
+users:
+  - default
+  - name: relay
+    system: true
+    shell: /usr/sbin/nologin
+    homedir: /home/relay
+write_files:
+  - path: /etc/nasphotos/allowed-signers
+    permissions: '0644'
+    content: |
+      release@nasphotos.app namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINyP0SrQ4otu1ZlfXXA7OHm8oxslL4gmif5fmLYWglWo
+
+  - path: /usr/local/sbin/nasphotos-deploy
+    permissions: '0755'
+    encoding: gz+b64
+    content: |
+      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
+
+  - path: /etc/systemd/system/nasphotos-deploy.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Deploy the newest signed NAS Photos release
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/nasphotos-deploy
+      TimeoutStartSec=15min
+
+  - path: /etc/systemd/system/nasphotos-deploy.timer
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Check for a new NAS Photos release every five minutes
+
+      [Timer]
+      OnBootSec=2min
+      OnUnitActiveSec=5min
+      RandomizedDelaySec=30s
+
+      [Install]
+      WantedBy=timers.target
+
+runcmd:
+  - mkdir -p /home/relay /etc/nasphotos /var/lib/nasphotos/public && chown relay /home/relay
+  - mkdir -p /etc/systemd/journald.conf.d && printf '[Journal]\nMaxRetentionSec=7day\nSystemMaxUse=200M\n' > /etc/systemd/journald.conf.d/10-nasphotos.conf && systemctl restart systemd-journald || true
+  - grep -q 'hidepid=' /etc/fstab || printf 'proc /proc proc defaults,hidepid=2 0 0\n' >> /etc/fstab && mount -o remount,hidepid=2 /proc || true
+  - curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  - curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt -o /etc/apt/sources.list.d/caddy-stable.list
+  - apt-get update && apt-get install -y caddy
+  - mkdir -p /etc/ssh/sshd_config.d && printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/10-nasphotos.conf && sshd -t && (systemctl reload ssh || systemctl reload sshd || true)
+  - ufw allow 80/tcp && ufw allow 443/tcp && ufw --force enable
+  - systemctl daemon-reload && systemctl enable --now nasphotos-deploy.timer
+  - /usr/local/sbin/nasphotos-deploy || true
+  - for i in $(seq 120); do getent hosts upload.nasphotos.app >/dev/null && getent hosts www.nasphotos.app >/dev/null && getent hosts nasphotos.app >/dev/null && break; sleep 30; done; sleep 60; systemctl restart caddy || true
