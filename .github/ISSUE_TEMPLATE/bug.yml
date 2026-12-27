@@ -28,7 +28,7 @@ body:
   - type: input
     id: ios
     attributes:
-      label: iPhone model and iOS version
+      label: iPhone or iPad model and iOS or iPadOS version
       placeholder: "iPhone 17 Pro, iOS 27.2"
     validations:
       required: true
