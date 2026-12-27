@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Right Click Convert help</title>
-<meta name="description" content="Answers about Right Click Convert for Mac: the menu, every kind of file, and what happens to the original.">
+<meta name="description" content="Answers about Right Click Convert for Mac, and how the coming Windows version works: the menu, every kind of file, and what happens to the original.">
 <link rel="icon" href="/right-click-convert/img/icon-32.png">
 <link rel="apple-touch-icon" href="/right-click-convert/img/icon-180.png">
-<link rel="stylesheet" href="/right-click-convert/style.css?v=0c72ed8986">
+<link rel="stylesheet" href="/right-click-convert/style.css?v=128175c4b1">
 <link rel="stylesheet" href="/nav.css?v=aaa307f58f">
 </head>
 <body>
@@ -25,6 +25,7 @@
 <main>
 <h1>Help</h1>
 <p class="lead">If your question is not here, write to <a href="mailto:support@myobligatoryllc.com">support@myobligatoryllc.com</a>.</p>
+<p>This page is about the Mac app. The Windows version is in preparation, and has <a href="#windows">its own part below</a>.</p>
 <h2>Something isn’t right</h2>
 <details id="convert-isnt-in-the-menu"><summary>Convert isn’t in the menu</summary>
 <p>Open the app and check that both steps have a green tick. The menu appears for videos, sounds, images, Word documents (.docx), PowerPoint presentations (.pptx, .ppsx), Excel workbooks (.xlsx), CSV files, web pages, Markdown, plain text, Rich Text, emails (.eml), Safari web archives, EPUB books, subtitles (.srt, .vtt), PDFs, 3D models (.3mf, .stl, .obj, .ply, .usdz) and archives. On a folder it is called <b>Compress</b>. Older Office files (.doc, .ppt, .xls) and OpenDocument files can’t be converted. Different kinds of files selected together offer only what fits them all, such as PDF for a Word document and a presentation, and otherwise the menu stays hidden.</p></details>
@@ -88,6 +89,36 @@
 <img class="shot" src="/right-click-convert/img/compress.webp" alt="The Compress menu in Finder on a folder, listing ZIP, 7-Zip, TGZ and TAR" width="1440" height="900" loading="lazy"></details>
 <details id="3d-models"><summary>3D models</summary>
 <p>3MF, OBJ, PLY and USDZ files become <b>STL</b>. STL, OBJ and PLY files become <b>3MF</b>. An OBJ file can also become <b>USDZ</b>, with its colors and pictures, to look at in AR. Shapes and sizes stay the same, and so does the original. An OBJ file doesn’t say whether it’s measured in meters or millimeters, so check the size of a USDZ made from one. STL files hold no colors. A model is left alone, with a message, if part of it can’t be kept, such as a negative part in a 3MF file.</p></details>
+<h2 id="windows">Windows (in preparation)</h2>
+<p>A version for Windows 11 is in preparation and can’t be bought yet. This part describes how it works, and what differs from the Mac. Everything above is about the Mac, though Shrink, Extract frames, Remove metadata, Level audio and Ringtone do the same on both.</p>
+<h3>Where the menu is</h3>
+<p>There is nothing to set up. Right-click a file in File Explorer and select <b>Convert</b>, the item with two arrows. It has the formats first and the tools below them. The new file appears next to the original.</p>
+<h3>What it converts</h3>
+<ul>
+<li><b>Videos</b> to MP4, MOV, WebM, MKV, AVI, WMV, MPG, M4V, FLV, 3GP or GIF</li>
+<li><b>Audio files</b> to MP3, WAV, M4A, FLAC, AIFF, ALAC, OGG, WMA, OPUS or AC3</li>
+<li><b>Images</b> (HEIC, AVIF, WebP, JPG, PNG, TIFF, GIF and BMP) to JPG, PNG, WebP, TIFF, GIF, BMP or PDF, and PNG also to icons (ICO and ICNS)</li>
+<li><b>SVG drawings</b> to PNG, PDF or icons</li>
+<li><b>PDFs</b> to JPG or PNG, one image for each page</li>
+<li><b>CSV files</b> to Excel worksheets, <b>subtitles</b> between SRT and VTT, and <b>3D models</b> (STL, OBJ and PLY) to STL or 3MF</li>
+</ul>
+<h3>Convert isn’t in the menu</h3>
+<p>It appears only for the files above, and not for folders. If you select files of different kinds, it offers what fits them all, and is missing if nothing does. Files with copy protection or a password can’t be converted.</p>
+<h3>Not in the Windows version yet</h3>
+<p>Word, PowerPoint and Excel files can’t be converted, and neither can Markdown, web pages, emails, books, archives and folders, raw photos, Photoshop files and USDZ models. Text and images can’t be taken out of photos and PDFs. PDFs can’t be shrunk.</p>
+<h3>Your originals, and replacing them</h3>
+<p>The original stays where it is. If you only want the new file, hold <b>Alt</b> first and then right-click. Convert then starts with the line <b>Replaces the original</b>, and the formats below it move the original to the Recycle Bin. To get it back, open the Recycle Bin, right-click the file and select <b>Restore</b>. If you press Alt when the menu is already open, nothing changes.</p>
+<p>Everything below the line <b>Keeps the original</b> leaves it alone, such as Shrink, Trim or a GIF made from a video. If nothing in the menu can replace the file, as for a PDF, neither line appears. The original also stays, with a message that says why, if the new file would lack something, such as a second audio track or subtitles.</p>
+<h3>Drives without a Recycle Bin</h3>
+<p>On a network drive, or where the Recycle Bin is turned off or too small for the file, Windows would delete the original for good. The app then leaves it alone and says so. Convert the file without holding Alt.</p>
+<h3>Audio in videos</h3>
+<p>Under Convert, a video has <b>Audio</b>. <b>Remove</b> makes a copy without sound, <b>Detach</b> also saves the sound as its own file, and <b>Level</b> brings it to a normal volume. The formats under <b>Extract as</b> save only the sound, and <b>Ringtone</b> makes one for an iPhone. The original always stays.</p>
+<h3>Trim and Split</h3>
+<p>Both open a window with a preview. In Trim, drag the ends to the part you want. In Split, double-click the strip where a new part should begin, or press Ctrl+B. Ctrl+Z takes back a change and Ctrl+Y brings it again, Delete removes the selected cut, and the up and down arrow keys jump between cuts. For long recordings, zoom with − and +, or hold Ctrl and turn the mouse wheel; Shift and the wheel moves along. Space plays and stops.</p>
+<h3>Merge and Combine</h3>
+<p>Select several videos, audio files or PDFs for <b>Merge</b>, or several images for <b>Combine</b> into a PDF, MP4 or GIF. A window lists them: drag them into order, or press Alt with the up or down arrow key.</p>
+<h3>Progress, and how to cancel</h3>
+<p>If a file takes longer than a moment, a window called Converting shows the progress, with a Cancel button for each file. After you cancel, the original is untouched.</p>
 </main>
 <footer><div>
 <a href="mailto:support@myobligatoryllc.com">support@myobligatoryllc.com</a>
