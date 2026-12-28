@@ -80,6 +80,10 @@ the same way as when the app is open, not through the upload relay.</p>
 encrypted connection straight to your server using Iroh; public discovery and relay servers operated
 by Number 0 help your device find your NAS and carry encrypted traffic when a direct path cannot be
 made, and cannot read your photos or sign-in.</p>
+<p>An address that starts with http, or a home address typed without https, is not encrypted. If you have given
+the app one, your sign-in and photos travel over the network without encryption whenever the app uses it, even if
+you also use a connect code. To avoid this, give the app only addresses that start with https, or use a connect
+code and no http address.</p>
 <h2>Companion updates and maps</h2>
 <ul>
 <li><strong>Companion updates.</strong> On your NAS, the companion checks GitHub Releases roughly once
