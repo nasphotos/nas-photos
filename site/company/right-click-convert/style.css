@@ -45,6 +45,9 @@ main:has(#mac:checked) .on-windows, main:has(#windows:checked) .on-mac { display
   .words { display: grid; grid-template: repeat(4, auto) / minmax(0, 1fr); }
   .words > div { display: grid; grid-area: 1 / 1 / 5 / 2; grid-template-rows: subgrid; }
   main:has(#mac:checked) .words .on-windows, main:has(#windows:checked) .words .on-mac { display: grid; visibility: hidden; }
+  .both { display: inline-grid; vertical-align: middle; }
+  .both > * { grid-area: 1 / 1; }
+  main:has(#mac:checked) .look > .on-windows, main:has(#mac:checked) .both > .on-windows, main:has(#windows:checked) .both > .on-mac { display: block; visibility: hidden; }
 }
 fieldset { display: flex; width: max-content; margin: 26px auto; padding: 3px; border: 0; border-radius: 980px; background: var(--card); }
 legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -55,21 +58,35 @@ fieldset input:checked + span { background: var(--ink); color: Canvas; }
 fieldset input:focus-visible + span { outline: 3px solid var(--tint); outline-offset: 3px; }
 
 .look { margin-top: 44px; }
-.look figure { display: flex; flex-direction: column; margin: 0 0 20px; padding: clamp(16px, 3vw, 28px); border-radius: 18px; background: var(--card); }
+.look figure { display: flex; flex-direction: column; margin: 0 0 20px; padding: clamp(20px, 3vw, 32px) clamp(16px, 3vw, 28px) clamp(16px, 3vw, 28px); border-radius: 18px; background: var(--card); }
 .look .pair { margin: 0; gap: 0 20px; }
-.look picture { margin: auto 0; }
-.look figure img { display: block; max-width: 100%; height: auto; margin: auto; border-radius: 8px; }
-.look figcaption { margin-top: 14px; font-size: 16px; color: var(--soft); text-align: center; }
+.look picture { margin-top: auto; }
+.look figure img { display: block; width: 100%; height: auto; aspect-ratio: 1287 / 872; object-fit: cover; border-radius: 8px; }
+.look figcaption { margin-bottom: 20px; font-size: clamp(24px, 3.4vw, 34px); font-weight: 700; line-height: 1.15; letter-spacing: -0.02em; text-align: center; text-wrap: balance; }
+.look .pair figcaption { font-size: 21px; }
 /* The pictures from a Mac have the window's own round corners. */
-.look.on-mac figure img { border-radius: 0; }
-/* On a phone, the part of the picture that matters, large enough to read. */
+.look .on-mac img { border-radius: 0; }
+/* On a phone, the part of the picture that matters, as large as it can be. One shape for both systems, so that nothing moves when you switch. */
 @media (max-width: 600px) {
-  .look figure img, .look.on-mac figure img { width: 100%; aspect-ratio: 5 / 6; object-fit: cover; object-position: 97% 50%; border-radius: 8px; }
-  .look.on-mac figure img { object-position: 100% 50%; }
-  .look.on-mac .trim img, .look.on-mac .split img { aspect-ratio: 1; }
-  .look.on-mac .convert img { object-position: 70% 50%; }
-  .look.on-windows .convert img { object-position: 80% 50%; }
+  .look figure img, .look .on-mac img { aspect-ratio: 5 / 6; object-position: 100% 50%; border-radius: 8px; }
+  .look .menu img, .look .menu .on-mac img { object-position: 89% 50%; }
+  .look .shrink img { aspect-ratio: 1.16; }
+  .look .shrink .on-windows img { object-position: 64% 50%; }
+  .look .shrink .on-mac img { object-position: 53% 50%; }
+  .look .split img { aspect-ratio: 1.27; }
+  .look .split .on-mac img { object-position: 92% 50%; }
+  .look .trim img { aspect-ratio: 1.13; }
+  .look .extract img { aspect-ratio: 1.28; }
+  .look .range img { aspect-ratio: 1.13; }
+  .look .range .on-mac img { object-position: 56% 50%; }
 }
+.keep { margin: 44px 0 18px; font-size: clamp(21px, 3vw, 28px); font-weight: 600; letter-spacing: -0.015em; text-align: center; }
+.look .small { margin: 0; text-align: center; }
+.hold { display: inline-block; white-space: nowrap; }
+/* A key as on the keyboard: Option on a Mac, Alt on Windows. */
+.key { display: inline-flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; width: 64px; height: 52px; padding: 7px 8px 8px; margin: 0 4px; vertical-align: middle; border: 1px solid var(--line); border-radius: 9px; background: Canvas; box-shadow: 0 2px 0 var(--line); font-size: 13px; font-weight: 500; line-height: 1; letter-spacing: 0; }
+.key svg { align-self: flex-end; width: 20px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.on-windows > .key { justify-content: center; align-items: center; font-size: 17px; }
 .soon { font-weight: 600; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 18px; }
