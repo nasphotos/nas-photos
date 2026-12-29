@@ -39,6 +39,11 @@ that anyone can read exactly what they do:
 
 ## How changes go live
 
+The relay, the website and the server's own scripts are now kept in
+[myobligatoryllc/nas-photos](https://github.com/myobligatoryllc/nas-photos), and our server gets its
+releases from there. The copies here are no longer updated, but this repository stays: the companion
+gets its updates from it.
+
 Every change is [tested automatically](.github/workflows/checks.yml). Our server installs only
 releases that are signed with our key and have passed those tests. The release it is running now
 is shown at <https://nasphotos.app/deploy.json>.

@@ -120,7 +120,7 @@ def main():
         env = dict(os.environ, PATH=bin_ + os.pathsep + os.environ["PATH"],
                    NASPHOTOS_STATE=state, NASPHOTOS_SIGNERS=signers,
                    NASPHOTOS_SBIN=sbin, NASPHOTOS_UNITS=units,
-                   NASPHOTOS_API=f"http://127.0.0.1:{srv.server_port}", NASPHOTOS_GIT="file://" + repo,
+                   NASPHOTOS_SOURCES=f"new http://127.0.0.1:{srv.server_port} file://{repo}",
                    GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
         def deploy(*a): return run("sh", DEPLOY, *a, env=env, check_rc=False)
         def st(name):
@@ -264,6 +264,49 @@ def main():
         c15 = commit(); tag("v1.2.2"); API.runs[c15] = "success"; API.releases = ["v1.2.2"] + API.releases
         r = deploy()
         check("8 unreleased higher v* tags do not starve real release v1.2.2", r.returncode == 0 and st("deployed") == "v1.2.2", out(r))
+
+        # Two sources: the first is asked first; the second is the way back when the first has
+        # nothing newer, doesn't answer, or only has tags without a release.
+        class API2(Handler):
+            releases = []
+            def do_GET(self):
+                keep, API.releases = API.releases, API2.releases
+                try: super().do_GET()
+                finally: API.releases = keep
+        srv2 = ThreadingHTTPServer(("127.0.0.1", 0), API2)
+        threading.Thread(target=srv2.serve_forever, daemon=True).start()
+        first, a1 = repo, f"http://127.0.0.1:{srv.server_port}"
+        old = os.path.join(t, "old"); run("git", "clone", "-q", "--bare", first, old)
+        a2 = f"http://127.0.0.1:{srv2.server_port}"
+        def sources(g1): env["NASPHOTOS_SOURCES"] = f"new {a1} {g1}\nold {a2} file://{old}"
+        def move(name):  # the tag exists only in the second source
+            run("git", "push", "-q", "file://" + old, f"refs/tags/{name}", cwd=first)
+            run(*g, "tag", "-d", name, cwd=first); API2.releases = [name] + API2.releases
+        said = lambda: status()["message"]
+        sources("file://" + first)
+        c = commit(); tag("v1.3.0"); API.runs[c] = "success"; API.releases = ["v1.3.0"] + API.releases
+        r = deploy(); check("two sources: release of the first deploys", st("deployed") == "v1.3.0" and said() == "deployed from new", out(r))
+        c = commit(); tag("v1.3.1"); API.runs[c] = "success"; move("v1.3.1")
+        r = deploy(); check("second source used when the first has nothing newer", st("deployed") == "v1.3.1" and said() == "deployed from old", out(r))
+        r = deploy()
+        check("two sources up to date: nothing happens", r.returncode == 0 and st("deployed") == "v1.3.1", out(r))
+        c = commit(); tag("v1.3.2"); API.runs[c] = "success"; move("v1.3.2")
+        sources("file://" + os.path.join(t, "gone"))
+        r = deploy(); check("second source used when the first is gone", st("deployed") == "v1.3.2", out(r))
+        r = deploy(); check("first source gone, nothing newer: says so, no failure", r.returncode == 0 and "could not list tags" in out(r), out(r))
+        sources("file://" + first)
+        c = commit(); tag("v1.3.3", k=bad); API.runs[c] = "success"; move("v1.3.3")
+        for i in range(3): r = deploy()
+        check("second source needs the release key too", st("deployed") == "v1.3.2" and "v1.3.3" in (st("given-up") or ""), out(r))
+        c = commit(); tag("v1.3.4", signed=False); API.runs[c] = "success"; API.releases = ["v1.3.4"] + API.releases
+        c = commit(); tag("v1.3.5"); API.runs[c] = "success"; move("v1.3.5"); API2.releases = ["v1.3.5"]
+        for i in range(4): r = deploy()
+        check("a bad release in the first doesn't block the second", st("deployed") == "v1.3.5", out(r))
+        c = commit(); tag("v1.3.6"); API.runs[c] = "success"; API.releases = ["v1.3.6"] + API.releases
+        r = deploy(); check("and the first is used again after", st("deployed") == "v1.3.6" and said() == "deployed from new", out(r))
+        r = deploy("--rollback", "v1.3.1")
+        check("rollback finds a release only the second has", r.returncode == 0 and st("deployed") == "v1.3.1" and st("hold") == "v1.3.6", out(r))
+        srv2.shutdown()
     finally:
         srv.shutdown(); shutil.rmtree(t, ignore_errors=True)
     print(f"{passed} of {passed + failed} passed")

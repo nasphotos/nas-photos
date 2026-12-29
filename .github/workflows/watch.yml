@@ -1,12 +1,11 @@
-# Checks the live site and relay every hour, and that the server runs the newest release.
+# Checks the live site and relay, and that the server runs the newest release. The hourly run is in
+# myobligatoryllc/nas-photos now, where the server gets its releases; here it runs only by hand.
 # A failed run makes GitHub email this account, which is how a down relay or a failed or stuck
 # deploy gets noticed. GitHub turns scheduled workflows off after 60 days without a push to the
 # repository (it emails first): turn it back on in the Actions tab.
 name: watch
 
 on:
-  schedule:
-    - cron: "17 * * * *"
   workflow_dispatch:
 
 permissions:

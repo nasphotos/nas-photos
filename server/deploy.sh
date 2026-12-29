@@ -1,6 +1,8 @@
 #!/bin/sh
-# Deploys the newest release of this repository to the nasphotos.app server. Run every five
-# minutes by nasphotos-deploy.timer (installed by setup-deploy.sh). A release is deployed only if:
+# Deploys the newest release to the nasphotos.app server. Run every five minutes by
+# nasphotos-deploy.timer (installed by setup-deploy.sh). It looks in myobligatoryllc/nas-photos,
+# and only if that has nothing newer (or doesn't answer) in the older nasphotos/nas-photos: the way
+# back if the first can't be used. The rules are the same for both. A release is deployed only if:
 #   - its tag is a version (v1.2.3) newer than what runs, and newer than any rolled-back version;
 #   - it has a published (non-draft, non-prerelease) GitHub release;
 #   - the tag is an annotated tag named the same inside, signed by the release key in
@@ -17,12 +19,18 @@
 # The journal has every step; the last result is at https://nasphotos.app/deploy.json.
 set -eu
 
-REPO="nasphotos/nas-photos"
 # Overridable only for tests; the timer runs it with none of these set.
 STATE=${NASPHOTOS_STATE:-/var/lib/nasphotos}
 SIGNERS=${NASPHOTOS_SIGNERS:-/etc/nasphotos/allowed-signers}
-API=${NASPHOTOS_API:-"https://api.github.com/repos/$REPO"}
-GIT_URL=${NASPHOTOS_GIT:-"https://github.com/$REPO.git"}
+# Each source: name, its GitHub API, its git address.
+if [ -n "${NASPHOTOS_SOURCES:-}" ]; then
+  SOURCES=$NASPHOTOS_SOURCES
+else
+  SOURCES=$(for r in myobligatoryllc/nas-photos nasphotos/nas-photos; do
+    echo "$r https://api.github.com/repos/$r https://github.com/$r.git"; done)
+fi
+SOURCE_COUNT=$(printf '%s\n' "$SOURCES" | wc -l)
+export GIT_TERMINAL_PROMPT=0
 SBIN=${NASPHOTOS_SBIN:-/usr/local/sbin}
 UNITS=${NASPHOTOS_UNITS:-/etc/systemd/system}
 
@@ -150,20 +158,22 @@ fail() {
   exit 1
 }
 
+use_source() { # 1, 2...: sets REPO, API and GIT_URL
+  line=$(printf '%s\n' "$SOURCES" | sed -n "${1}p")
+  REPO=${line%% *}; GIT_URL=${line##* }; API=${line#* }; API=${API%% *}
+}
+
 current=$(read_state deployed)
 hold=$(read_state hold)
 
-if [ "$mode" = rollback ]; then
-  tag=$want
-  is_version "$tag" || { echo "$tag is not like v1.2.3"; exit 2; }
-else
-  # --retry forgets the releases given up on, so each gets $MAX_TRIES more tries.
-  if [ "$mode" = retry ]; then rm -f "$STATE/given-up" "$STATE/failed-tag" "$STATE/failed-tries"; fi
-
+# The newest published release of the source in use, newer than what runs or is held: into $tag,
+# left empty if there is none. What kept it from looking goes into $trouble, and the next source is
+# asked. Call it on a line of its own: after "if" or "||" the shell would ignore errors inside.
+pick_release() {
   # Discover vX.Y.Z tags via git ls-remote (0 REST API calls on idle polls, and completely
   # immune to companion-* releases filling up /releases?per_page=50).
   git ls-remote --tags "$GIT_URL" 'refs/tags/v*' > "$work/tags.txt" 2>/dev/null \
-    || later "could not list tags from $GIT_URL"
+    || { trouble="could not list tags from $GIT_URL"; return 0; }
 
   candidates=$(python3 - "$work/tags.txt" "$STATE/given-up" "$current" "$hold" "$MAX_RELEASE_PROBES" <<'PY'
 import re, sys
@@ -201,7 +211,6 @@ for t in sorted(seen, key=ver, reverse=True)[:cap]:
 PY
   )
 
-  tag=""
   if [ -n "$candidates" ]; then
     # Query published releases first so pushing >MAX_RELEASE_PROBES unreleased higher v* tags cannot starve a real release.
     page=1
@@ -273,7 +282,7 @@ PY
         if [ "$code" = 404 ]; then
           continue
         fi
-        [ "$code" = 200 ] || later "GitHub answered $code for release $cand"
+        [ "$code" = 200 ] || { trouble="GitHub answered $code for release $cand of $REPO"; return 0; }
         published=$(python3 - "$work/rel.json" "$cand" <<'PY'
 import json, sys
 try:
@@ -293,7 +302,22 @@ PY
       done
     fi
   fi
+  return 0
+}
 
+if [ "$mode" = rollback ]; then
+  tag=$want
+  is_version "$tag" || { echo "$tag is not like v1.2.3"; exit 2; }
+else
+  # --retry forgets the releases given up on, so each gets $MAX_TRIES more tries.
+  if [ "$mode" = retry ]; then rm -f "$STATE/given-up" "$STATE/failed-tag" "$STATE/failed-tries"; fi
+
+  i=1; tag=""; trouble=""
+  while [ "$i" -le "$SOURCE_COUNT" ] && [ -z "$tag" ]; do
+    use_source "$i"; i=$((i + 1))
+    pick_release
+  done
+  [ -n "$tag" ] || [ -z "$trouble" ] || later "$trouble"
   [ -n "$tag" ] || { echo "no newer release"; exit 0; }
   newer "$tag" "$current" || exit 0
   if [ "$hold" != none ] && ! newer "$tag" "$hold"; then
@@ -304,7 +328,18 @@ fi
 # Fetch exactly the tag (a branch of the same name cannot stand in for it).
 git init -q "$work/src"
 cd "$work/src"
-git fetch -q --depth 1 "$GIT_URL" "+refs/tags/$tag:refs/tags/$tag" || later "could not fetch $tag"
+fetch_tag() { git fetch -q --depth 1 "$GIT_URL" "+refs/tags/$tag:refs/tags/$tag"; }
+if [ "$mode" = rollback ]; then
+  # Older releases are only in the older repository.
+  i=1; got=no
+  while [ "$i" -le "$SOURCE_COUNT" ] && [ "$got" = no ]; do
+    use_source "$i"; i=$((i + 1))
+    if fetch_tag 2>/dev/null; then got=yes; fi
+  done
+  [ "$got" = yes ] || later "could not fetch $tag"
+else
+  fetch_tag || later "could not fetch $tag from $REPO"
+fi
 [ "$(git cat-file -t "refs/tags/$tag")" = tag ] || fail "$tag is not an annotated, signed tag"
 [ "$(git cat-file tag "refs/tags/$tag" | sed -n 's/^tag //p' | head -n 1)" = "$tag" ] \
   || fail "the tag object pushed as $tag carries another name"
@@ -353,7 +388,7 @@ case "$ok" in
 esac
 
 relay_sha=$(sha256sum relay/relay.py | cut -d' ' -f1)
-echo "deploying $tag ($commit)"
+echo "deploying $tag ($commit) from $REPO"
 if env UPDATE_SRC="$work/src" sh server/update.sh "$commit" "$relay_sha"; then
   # Record deployed + history + last together before optional self-update so deploy.json stays coherent.
   write_atomic "$STATE/deployed" "$tag"
@@ -370,7 +405,7 @@ if env UPDATE_SRC="$work/src" sh server/update.sh "$commit" "$relay_sha"; then
   else
     if [ "$hold" != none ] && newer "$tag" "$hold"; then rm -f "$STATE/hold"; fi
   fi
-  record "$tag" "$commit" ok "deployed"
+  record "$tag" "$commit" ok "deployed from $REPO"
 
   if [ "$mode" != rollback ]; then
     # Keep this script and its timer current from the same signed commit; never on a rollback,
